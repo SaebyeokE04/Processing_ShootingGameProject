@@ -7,14 +7,24 @@ void handleFiles(){
     inputDone=false;dialogOpen=false;File f=inputChoice;
     if(f==null){message="사진 선택을 취소했습니다.";}
     else try {
-      String n=f.getName().toLowerCase(java.util.Locale.ROOT);
-      if(!n.endsWith(".jpg")&&!n.endsWith(".jpeg")&&!n.endsWith(".png"))throw new Exception("JPG 또는 PNG 파일을 선택하세요.");
+      if(!hasSupportedImageExt(f.getName()))throw new Exception("JPG 또는 PNG 파일을 선택하세요.");
       PImage img=loadImage(f.getAbsolutePath());
       if(img==null||img.width<=0||img.height<=0)throw new Exception("이미지를 읽을 수 없습니다.");
       photos.add(new Photo(img,f.getName()));selected=photos.size()-1;listOffset=max(0,selected-4);
       stopCamera();cropping=draggingCrop=false;changed();message="추가됨: "+f.getName()+" ("+img.width+" × "+img.height+")";
     }catch(Exception ex){message="불러오기 실패: "+ex.getMessage();}
     catch(OutOfMemoryError ex){message="메모리가 부족합니다. 사진 크기나 개수를 줄여 주세요.";}
+  }
+  if(dropDone){
+    ArrayList<File> batch=null;
+    synchronized(dropLock){
+      dropDone=false;
+      if(!pendingDrops.isEmpty()){
+        batch=new ArrayList<File>(pendingDrops);
+        pendingDrops.clear();
+      }
+    }
+    if(batch!=null && !batch.isEmpty()) processDroppedBatch(batch);
   }
   if(outputDone){
     outputDone=false;dialogOpen=false;File f=outputChoice;
@@ -37,6 +47,50 @@ void handleFiles(){
     }catch(Exception ex){message="저장 실패: "+ex.getMessage();}
     finally{pendingSave=null;}
   }
+  if(captionDone){
+    captionDone=false;dialogOpen=false;
+    if(captionConfirmed){
+      collageTitle=pendingTitle;
+      collageSub=pendingSub;
+      dirty=true;
+      message="스탬프 문구를 변경했습니다: "+currentStampSummary();
+    } else {
+      message="문구 입력을 취소했습니다.";
+    }
+  }
+}
+
+void openCaptionDialog(){
+  if(dialogOpen)return;
+  dialogOpen=true;
+  final String curTitle=collageTitle, curSub=collageSub;
+  javax.swing.SwingUtilities.invokeLater(new Runnable(){
+    public void run(){
+      try{
+        javax.swing.JPanel panel=new javax.swing.JPanel(new java.awt.GridLayout(0,1,4,4));
+        javax.swing.JTextField tfTitle=new javax.swing.JTextField(curTitle,22);
+        javax.swing.JTextField tfSub=new javax.swing.JTextField(curSub,22);
+        panel.add(new javax.swing.JLabel("메인 문구 (비워두면 보조 문구/날짜만 표시):"));
+        panel.add(tfTitle);
+        panel.add(new javax.swing.JLabel("보조 문구 (비워두면 PHOTO BOOTH / FOUR CUTS 자동 표시):"));
+        panel.add(tfSub);
+        int res=javax.swing.JOptionPane.showConfirmDialog(null,panel,"네 컷 스탬프 문구 편집",javax.swing.JOptionPane.OK_CANCEL_OPTION,javax.swing.JOptionPane.PLAIN_MESSAGE);
+        if(res==javax.swing.JOptionPane.OK_OPTION){
+          String t=tfTitle.getText()==null?"":tfTitle.getText().trim();
+          String s=tfSub.getText()==null?"":tfSub.getText().trim();
+          if(t.length()>36)t=t.substring(0,36);
+          if(s.length()>36)s=s.substring(0,36);
+          pendingTitle=t; pendingSub=s; captionConfirmed=true;
+        } else {
+          captionConfirmed=false;
+        }
+      }catch(Exception ex){
+        captionConfirmed=false;
+      }finally{
+        captionDone=true;
+      }
+    }
+  });
 }
 void beginSave(boolean jpg){
   if(selected<0)return;
@@ -196,5 +250,146 @@ void savePresetsToDisk() {
     saveJSONArray(arr, sketchPath("presets.json"));
   } catch (Exception ex) {
     message = "프리셋 파일 저장 실패: " + ex.getMessage();
+  }
+}
+
+boolean hasSupportedImageExt(String name) {
+  if (name == null) return false;
+  String n = name.toLowerCase(java.util.Locale.ROOT);
+  return n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png");
+}
+
+void enqueueDroppedFiles(java.util.List<?> items) {
+  if (items == null || items.isEmpty()) return;
+  synchronized (dropLock) {
+    for (Object obj : items) {
+      if (obj instanceof File) pendingDrops.add((File) obj);
+    }
+    if (!pendingDrops.isEmpty()) dropDone = true;
+  }
+}
+
+void processDroppedBatch(ArrayList<File> rawBatch) {
+  final int MAX_DROP = 40;
+  ArrayList<File> candidates = new ArrayList<File>();
+  int skipped = 0, capped = 0;
+  for (File item : rawBatch) {
+    if (item == null || !item.exists()) { skipped++; continue; }
+    if (item.isDirectory()) {
+      File[] children = item.listFiles();
+      if (children != null) {
+        java.util.Arrays.sort(children, new java.util.Comparator<File>() {
+          public int compare(File a, File b) { return a.getName().compareToIgnoreCase(b.getName()); }
+        });
+        for (File ch : children) {
+          if (ch.isFile() && hasSupportedImageExt(ch.getName())) {
+            if (candidates.size() < MAX_DROP) candidates.add(ch);
+            else capped++;
+          }
+        }
+      }
+    } else if (item.isFile()) {
+      if (hasSupportedImageExt(item.getName())) {
+        if (candidates.size() < MAX_DROP) candidates.add(item);
+        else capped++;
+      } else {
+        skipped++;
+      }
+    }
+  }
+  if (candidates.isEmpty()) {
+    message = "드롭 불러오기 실패: JPG 또는 PNG 이미지 파일(또는 사진 폴더)을 드롭해 주세요.";
+    return;
+  }
+  int added = 0, lastW = 0, lastH = 0;
+  String lastName = "";
+  boolean oom = false;
+  for (File f : candidates) {
+    try {
+      PImage img = loadImage(f.getAbsolutePath());
+      if (img == null || img.width <= 0 || img.height <= 0) { skipped++; continue; }
+      photos.add(new Photo(img, f.getName()));
+      added++;
+      lastName = f.getName();
+      lastW = img.width;
+      lastH = img.height;
+    } catch (Exception ex) {
+      skipped++;
+    } catch (OutOfMemoryError ex) {
+      oom = true;
+      break;
+    }
+  }
+  if (added > 0) {
+    cancelBooth(null);
+    stopCamera();
+    selected = photos.size() - 1;
+    listOffset = max(0, selected - 4);
+    cropping = draggingCrop = compare = draggingSplit = false;
+    changed();
+    String extra = "";
+    if (skipped > 0) extra += " · 제외 " + skipped + "개";
+    if (capped > 0) extra += " · 최대 " + MAX_DROP + "장 제한";
+    if (oom) extra += " · 메모리 부족으로 일부만 추가됨";
+    if (added == 1) {
+      message = "드롭하여 추가됨: " + lastName + " (" + lastW + " × " + lastH + ")" + extra;
+    } else {
+      message = "드래그 앤 드롭으로 사진 " + added + "장을 추가했습니다. (현재: " + lastName + ")" + extra;
+    }
+  } else if (oom) {
+    message = "메모리가 부족합니다. 사진 크기나 개수를 줄여 주세요.";
+  } else {
+    message = "드롭 불러오기 실패: 유효한 JPG / PNG 이미지를 읽을 수 없습니다.";
+  }
+}
+
+void setupDropTarget() {
+  try {
+    Object nat = getSurface().getNative();
+    if (!(nat instanceof Component)) return;
+    Component comp = (Component) nat;
+    new DropTarget(comp, DnDConstants.ACTION_COPY_OR_MOVE, new DropTargetAdapter() {
+      public void dragEnter(DropTargetDragEvent dtde) {
+        if (!dialogOpen && dtde.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+          dragHover = true;
+          dtde.acceptDrag(DnDConstants.ACTION_COPY);
+        } else {
+          dragHover = false;
+          dtde.rejectDrag();
+        }
+      }
+      public void dragOver(DropTargetDragEvent dtde) {
+        if (!dialogOpen && dtde.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+          dragHover = true;
+          dtde.acceptDrag(DnDConstants.ACTION_COPY);
+        } else {
+          dragHover = false;
+          dtde.rejectDrag();
+        }
+      }
+      public void dragExit(DropTargetEvent dte) {
+        dragHover = false;
+      }
+      public void drop(DropTargetDropEvent dtde) {
+        dragHover = false;
+        if (dialogOpen || !dtde.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+          dtde.rejectDrop();
+          return;
+        }
+        try {
+          dtde.acceptDrop(DnDConstants.ACTION_COPY);
+          Transferable tr = dtde.getTransferable();
+          Object data = tr.getTransferData(DataFlavor.javaFileListFlavor);
+          if (data instanceof java.util.List<?>) {
+            enqueueDroppedFiles((java.util.List<?>) data);
+          }
+          dtde.dropComplete(true);
+        } catch (Exception ex) {
+          try { dtde.dropComplete(false); } catch (Exception ignored) {}
+        }
+      }
+    }, true);
+  } catch (Throwable ex) {
+    println("[드래그앤드롭 초기화 생략] " + ex);
   }
 }

@@ -1,5 +1,14 @@
 import processing.video.*;
 import java.io.File;
+import java.awt.Component;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.Transferable;
+import java.awt.dnd.DnDConstants;
+import java.awt.dnd.DropTarget;
+import java.awt.dnd.DropTargetAdapter;
+import java.awt.dnd.DropTargetDragEvent;
+import java.awt.dnd.DropTargetDropEvent;
+import java.awt.dnd.DropTargetEvent;
 import java.awt.image.BufferedImage;
 import javax.imageio.ImageIO;
 import java.nio.file.Files;
@@ -8,10 +17,19 @@ import java.nio.file.StandardCopyOption;
 // 나만의 필터 스튜디오 — Processing 4 / Java mode
 ArrayList<Photo> photos = new ArrayList<Photo>();
 ArrayList<Integer> picks = new ArrayList<Integer>();
-String[] filterNames = {"원본", "흑백", "세피아", "필름", "픽셀아트", "만화풍", "색수차"};
+String[] filterNames = {"원본", "흑백", "세피아", "필름", "픽셀아트", "만화풍", "색수차", "하프톤", "듀오톤"};
 int selected = -1, listOffset = 0, collageMode = 0, bgIndex = 0;
-boolean collageStrip = false, collageStamp = true;
+boolean collageStrip = false, collageStamp = true, collageCover = false, collageFilm = false;
+int collageDateMode = 0, captionPresetIdx = 0;
+String collageTitle = "MY FILTER STUDIO", collageSub = "";
+String[][] captionPresets = {
+  {"MY FILTER STUDIO", ""},
+  {"OUR BEST MOMENT", "MEMORY ARCHIVE"},
+  {"HAPPY PHOTO DAY", "WITH MY FAVORITES"},
+  {"오늘의 기록", "소중한 순간"}
+};
 int[] paper = {0xfff4f0e8, 0xff171a22, 0xffe9cbd6, 0xffbcd8d5};
+int[] filmPaper = {0xff14161c, 0xff221a16, 0xff121b26, 0xff19201c};
 float margin = 32, uiScale = 1, ox, oy, mx, my;
 boolean live = false, compare = false, cropping = false, draggingCrop = false;
 float splitPos = 0.5f;
@@ -32,11 +50,20 @@ int deviceIndex = 0;
 PImage rawFrame, preview;
 Edit cameraEdit = new Edit();
 ArrayList<Edit> camUndo = new ArrayList<Edit>(), camRedo = new ArrayList<Edit>();
-Edit sliderBefore = null;
+Edit sliderBefore = null, lastSliderPreEdit = null;
+String lastSliderClickId = "";
+int lastSliderClickMs = -1000, lastSliderPreUndoSize = 0;
+float lastSliderClickX = 0, lastSliderClickY = 0;
 Preset[] presets = new Preset[3];
 int nextPresetSlot = 0;
 volatile File inputChoice, outputChoice;
 volatile boolean inputDone = false, outputDone = false;
+volatile String pendingTitle = "MY FILTER STUDIO", pendingSub = "";
+volatile boolean captionDone = false, captionConfirmed = false;
+final Object dropLock = new Object();
+ArrayList<File> pendingDrops = new ArrayList<File>();
+volatile boolean dropDone = false, dragHover = false;
+boolean showHelp = false;
 String message = "사진을 불러오거나 웹캠을 켜서 시작하세요.";
 ArrayList<Button> buttons = new ArrayList<Button>();
 ArrayList<Slider> sliders = new ArrayList<Slider>();
@@ -54,6 +81,7 @@ void setup() {
   uiFontName = fontName;
   textFont(createFont(fontName, 14, true));
   loadPresets();
+  setupDropTarget();
   frameRate(30);
 }
 
@@ -87,8 +115,9 @@ void draw() {
   button("next", "▼", 112, 772, 78, 28, false, listOffset+5<photos.size());
   fill(155, 169, 189); textSize(13);
   String title = live ? "LIVE  ·  "+(rawFrame==null?"카메라 연결 중":"실시간 미리보기") : collageMode>0?"네 컷 합성 미리보기" : selected>=0?photos.get(selected).name:"PHOTO PREVIEW";
-  if(title.length()>50)title=title.substring(0,48)+"…";
+  if(title.length()>44)title=title.substring(0,42)+"…";
   text(title, 224, 120);
+  button("help", showHelp ? "단축키 닫기" : "⌨ 단축키 (?)", 786, 102, 96, 26, showHelp, true);
   fill(10, 13, 19); rect(220, 138, 662, 570, 10);
   PImage shown = preview;
   imageW=imageH=0;
@@ -100,11 +129,19 @@ void draw() {
     if (compare && !live && collageMode==0 && selected>=0 && compareBefore!=null) drawSplitCompare();
     if (draggingCrop) drawCropBox();
     drawBoothOverlay();
-  } else { fill(126, 140, 164); textAlign(CENTER); textSize(18); text("사진 불러오기 또는 웹캠 켜기", 551, 407); textSize(12); text("JPG / PNG · 원본을 보존하는 편집", 551, 435); textAlign(LEFT); }
+  } else { fill(126, 140, 164); textAlign(CENTER); textSize(18); text("사진 불러오기 또는 웹캠 켜기", 551, 407); textSize(12); text("JPG / PNG · 탐색기에서 파일이나 폴더를 이 창으로 드래그 앤 드롭해도 추가됩니다", 551, 435); textAlign(LEFT); }
   if (collageMode > 0) {
-    button("back", "← 사진 편집으로", 224, 724, 130, 34, false, true);
-    button("layout", collageStrip ? "레이아웃: 1×4 세로" : "레이아웃: 2×2 격자", 364, 724, 152, 34, collageStrip, true);
-    button("stamp", collageStamp ? "날짜 스탬프: 켜짐" : "날짜 스탬프: 꺼짐", 526, 724, 152, 34, collageStamp, true);
+    button("back", "← 편집으로", 220, 718, 98, 32, false, true);
+    button("layout", collageStrip ? "1×4 세로" : "2×2 격자", 326, 718, 114, 32, collageStrip, true);
+    button("cellfit", collageCover ? "셀: 꽉 채우기" : "셀: 비율 맞춤", 448, 718, 134, 32, collageCover, true);
+    button("filmframe", collageFilm ? "프레임: 필름" : "프레임: 기본", 590, 718, 134, 32, collageFilm, true);
+    button("stamp", collageStamp ? "하단 스탬프: 켜짐" : "하단 스탬프: 꺼짐", 732, 718, 150, 32, collageStamp, true);
+    button("caption", "✎ 문구 입력…", 220, 756, 140, 30, !isDefaultCaption(), collageStamp && !dialogOpen);
+    button("captionpreset", "문구 프리셋 전환", 368, 756, 144, 30, false, collageStamp);
+    button("captionreset", "문구 초기화", 520, 756, 112, 30, false, collageStamp && !isDefaultCaption());
+    button("datefmt", "날짜: " + dateModeLabel(), 640, 756, 242, 30, collageDateMode != 3, collageStamp);
+    fill(142, 159, 180); textSize(12);
+    text(collageStamp ? "스탬프 미리보기: " + currentStampSummary() : "하단 스탬프가 꺼져 있습니다. 켜면 커스텀 문구와 날짜 형식을 설정할 수 있습니다.", 224, 807);
   } else {
     button("compare", compare?"분할 비교 끄기":"원본 분할비교", 224, 724, 110, 34, compare, selected>=0 && !live && !cropping);
     button("savepreset", "★ 프리셋 저장", 344, 724, 108, 34, false, editable() && !cropping);
@@ -113,11 +150,14 @@ void draw() {
       button("preset" + p, pLbl, 460 + p * 102, 724, 96, 34, false, editable() && !cropping && presets[p] != null);
     }
     button("clearpreset", "프리셋 비우기", 768, 724, 108, 34, false, hasAnyPreset() && !cropping);
+    fill(142, 159, 180); textSize(12);
+    text(cropping?"미리보기에서 드래그 → 자르기 적용. 비율은 오른쪽에서 선택합니다.":compare?"미리보기 위 세로 구분선을 좌우로 드래그해 원본과 편집 결과를 비교하세요.":"미리보기는 축소 처리 · 저장은 원본 해상도 재처리 (슬라이더 더블클릭 시 기본값 복귀)", 224, 786);
   }
-  fill(142, 159, 180); textSize(12); text(cropping?"미리보기에서 드래그 → 자르기 적용. 비율은 오른쪽에서 선택합니다.":compare?"미리보기 위 세로 구분선을 좌우로 드래그해 원본과 편집 결과를 비교하세요.":"미리보기는 축소 처리 · 저장은 원본 해상도 재처리", 224, 786);
   drawTools();
   fill(23, 28, 39); rect(14, 830, 1172, 54, 10);
   fill(190, 216, 222); textSize(13); text(message, 28, 851, 1142, 30);
+  if (showHelp) drawHelpOverlay();
+  if (dragHover) drawDragOverlay();
   popMatrix();
 }
 
@@ -136,7 +176,7 @@ void refreshPreview() {
       preview = renderImage(photos.get(selected).original, e, 1000, cropping);
       if (compare && !cropping) {
         Edit neutral = e.copy();
-        neutral.filter = 0; neutral.brightness = 0; neutral.contrast = 1; neutral.saturation = 1; neutral.strength = 1;
+        neutral.filter = 0; neutral.brightness = 0; neutral.contrast = 1; neutral.saturation = 1; neutral.strength = 1; neutral.dateStamp = false;
         compareBefore = renderImage(photos.get(selected).original, neutral, 1000, false);
       } else {
         compareBefore = null;
@@ -150,45 +190,93 @@ void drawPhotoList() {
     int i=listOffset+row; if(i>=photos.size()) break;
     Photo p=photos.get(i); float y=158+row*120;
     fill(i==selected && !live?color(43, 78, 87):color(31, 37, 50)); rect(24,y,170,112,8);
-    float s=min(124.0f/p.thumb.width,76.0f/p.thumb.height);
-    image(p.thumb,110-p.thumb.width*s/2,y+7,p.thumb.width*s,p.thumb.height*s);
+    PImage th=p.liveThumb();
+    float s=min(124.0f/th.width,76.0f/th.height);
+    image(th,110-th.width*s/2,y+7,th.width*s,th.height*s);
     fill(picks.contains(i)?color(72,205,178):color(68,77,94)); rect(29,y+10,20,20,4);
     if(picks.contains(i)) { fill(12,30,34); textSize(12); text(""+(picks.indexOf(i)+1),35,y+25); }
     boolean delHover = !boothActive && mx>=168 && mx<=188 && my>=y+10 && my<=y+30;
     fill(delHover ? color(210,72,82) : color(58,66,82)); rect(168,y+10,20,20,4);
     fill(delHover ? color(255) : color(195,205,220)); textSize(12); textAlign(CENTER,CENTER); text("×",178,y+19); textAlign(LEFT,BASELINE);
-    fill(219); textSize(11); String n=p.name; if(n.length()>21)n=n.substring(0,19)+"…"; text(n,31,y+101);
+    boolean edited = !p.edit.isUnmodified();
+    fill(219); textSize(11);
+    String n=p.name;
+    int maxLen = edited ? 14 : 21;
+    if(n.length()>maxLen) n=n.substring(0,maxLen-2)+"…";
+    text(n,31,y+101);
+    if(edited) {
+      String tag = p.edit.filter > 0 ? filterNames[p.edit.filter] : "보정";
+      fill(96, 224, 196); textSize(10); textAlign(RIGHT, BASELINE);
+      text(tag, 187, y+101);
+      textAlign(LEFT, BASELINE);
+    }
   }
 }
 
 void drawTools() {
   Edit e=currentEdit(); boolean ok=editable() && collageMode==0;
   fill(224); textSize(15); text("필터 & 세부 편집", 918, 124);
-  for(int i=0;i<6;i++) button("f"+i,filterNames[i],918+(i%3)*86,138+(i/3)*36,80,30,e.filter==i,ok);
-  button("f6","색수차 (RGB Shift)",918,210,252,30,e.filter==6,ok);
+  fill(124, 138, 158); textSize(10); textAlign(RIGHT, BASELINE); text("더블클릭: 기본값", 1170, 123); textAlign(LEFT, BASELINE);
+  for(int i=0;i<filterNames.length;i++) button("f"+i,filterNames[i],918+(i%3)*86,138+(i/3)*36,80,30,e.filter==i,ok);
   slider("brightness","밝기",e.brightness,-100,100,265,ok);
   slider("contrast","대비",e.contrast,0,2,318,ok);
   slider("saturation","채도",e.saturation,0,2,371,ok);
   slider("strength","필터 강도",e.strength,0,1,424,ok);
-  slider("pixel","픽셀 크기 (% 폭)",e.pixel,0.3f,5,477,ok && e.filter==4);
+  slider("pixel",e.filter==7?"망점 크기 (% 폭)":"픽셀 크기 (% 폭)",e.pixel,0.3f,5,477,ok && (e.filter==4 || e.filter==7));
   button("flip","좌우 반전",918,526,122,30,e.flip,ok && !cropping);
   button("rotate","90° 회전",1048,526,122,30,false,ok && !cropping);
   button("crop","자르기 영역",918,564,122,30,cropping,ok && !live);
   button("ratio",ratioNames[ratioIndex],1048,564,122,30,false,cropping);
   button("applycrop","자르기 적용",918,602,122,30,false,cropping && draggingCrop);
   button("cancelcrop","취소",1048,602,122,30,false,cropping);
-  button("reset","현재 사진 초기화",918,640,252,30,false,ok);
+  button("photostamp",e.dateStamp?"필름날짜: 켜짐":"필름날짜: 꺼짐",918,640,122,30,e.dateStamp,ok && !cropping);
+  button("reset","사진 초기화",1048,640,122,30,false,ok);
   fill(177); textSize(12); text("네 컷 · 선택 "+picks.size()+" / 4",918,696);
   button("collage1","한 장 × 4필터",918,706,122,30,collageMode==1,selected>=0 && !live);
   button("collage4","선택한 네 장",1048,706,122,30,collageMode==2,picks.size()==4 && !live);
   button("margin","여백: "+(int)margin,918,744,122,28,false,collageMode>0);
-  button("paper","배경색 변경",1048,744,122,28,false,collageMode>0);
+  button("paper",collageFilm?"필름톤 변경":"배경색 변경",1048,744,122,28,false,collageMode>0);
   button("device","카메라 선택 "+(devices.length==0?"(검색 전)":(deviceIndex+1)+"/"+devices.length),918,780,252,26,false,!live);
 }
 
-void mousePressed() {
+void mousePressed() { mousePressed(null); }
+void mousePressed(processing.event.MouseEvent event) {
+  if (showHelp) {
+    for (Button b : buttons) if (b.id.equals("help") && b.hit(mx, my)) { showHelp = false; return; }
+    showHelp = false;
+    return;
+  }
   for(Button b:buttons) if(b.enabled && b.hit(mx,my)) { action(b.id); return; }
-  for(Slider s:sliders) if(s.enabled && s.hit(mx,my)) { sliderBefore=currentEdit().copy(); activeSlider=s; setSlider(s); return; }
+  for(Slider s:sliders) if(s.enabled && s.hitDouble(mx,my)) {
+    int now = millis();
+    boolean isDbl = (event != null && event.getCount() >= 2 && s.id.equals(lastSliderClickId))
+      || (s.id.equals(lastSliderClickId) && now - lastSliderClickMs <= 380 && dist(mx, my, lastSliderClickX, lastSliderClickY) <= 28);
+    if (isDbl) {
+      resetSliderToDefault(s);
+      return;
+    }
+    if (s.hit(mx, my)) {
+      lastSliderPreEdit = currentEdit().copy();
+      lastSliderPreUndoSize = currentUndo().size();
+      lastSliderClickId = s.id;
+      lastSliderClickMs = now;
+      lastSliderClickX = mx;
+      lastSliderClickY = my;
+      sliderBefore = currentEdit().copy();
+      activeSlider = s;
+      setSlider(s);
+      return;
+    } else {
+      // 라벨 영역 첫 클릭도 더블클릭 감지를 위해 기록한다.
+      lastSliderPreEdit = currentEdit().copy();
+      lastSliderPreUndoSize = currentUndo().size();
+      lastSliderClickId = s.id;
+      lastSliderClickMs = now;
+      lastSliderClickX = mx;
+      lastSliderClickY = my;
+      return;
+    }
+  }
   if(mx>=24 && mx<194 && my>=158 && my<758) {
     int row=(int)((my-158)/120), i=listOffset+row;
     float localY=(my-158)-row*120;
@@ -233,13 +321,135 @@ void mouseReleased() {
   activeSlider=null;
   draggingSplit=false;
 }
-void keyPressed() {
-  if (dialogOpen || boothActive) return;
-  boolean ctrl = (keyEvent != null) && (keyEvent.isControlDown() || keyEvent.isMetaDown());
-  if (ctrl && (keyCode == 'Z' || key == 26)) {
-    if (keyEvent.isShiftDown()) doRedo(); else doUndo();
-  } else if (ctrl && (keyCode == 'Y' || key == 25)) {
-    doRedo();
+void keyPressed(processing.event.KeyEvent event) {
+  if (dialogOpen) return;
+  int kc = (event != null) ? event.getKeyCode() : keyCode;
+  char ch = (event != null) ? event.getKey() : key;
+  boolean ctrl = (event != null) && (event.isControlDown() || event.isMetaDown());
+  boolean shift = (event != null) && event.isShiftDown();
+  boolean alt = (event != null) && event.isAltDown();
+
+  if (ch == ESC || kc == 27) {
+    key = 0; // Processing 기본 ESC 창 종료 방지
+    if (showHelp) { showHelp = false; message = "단축키 도움말을 닫았습니다."; }
+    else if (boothActive) { cancelBooth("ESC: 4컷 자동촬영을 취소했습니다."); }
+    else if (cropping) { cropping = draggingCrop = false; dirty = true; message = "ESC: 자르기를 취소했습니다."; }
+    else if (compare) { compare = draggingSplit = false; dirty = true; message = "ESC: 분할 비교를 종료했습니다."; }
+    else if (collageMode > 0) { changed(); message = "ESC: 사진 편집 화면으로 돌아왔습니다."; }
+    else if (live) { stopCamera(); changed(); message = "ESC: 웹캠을 종료했습니다."; }
+    return;
+  }
+  if (boothActive) return;
+
+  if (ctrl && !alt) {
+    if (kc == 'Z' || ch == 26) { if (shift) doRedo(); else doUndo(); return; }
+    if (kc == 'Y' || ch == 25) { doRedo(); return; }
+    if (kc == 'O' || ch == 15) { action("import"); return; }
+    if ((kc == 'S' || ch == 19) && preview != null && !live) { action(shift ? "savejpg" : "savepng"); return; }
+    return;
+  }
+  if (alt) return;
+
+  if (ch == '?' || kc == 'H' || ch == 'h' || ch == 'H') {
+    showHelp = !showHelp;
+    return;
+  }
+  if (showHelp) {
+    showHelp = false;
+    return;
+  }
+
+  // 숫자 1~9: 필터 즉시 전환, 0: 사진 초기화
+  if (editable() && collageMode == 0 && kc >= '1' && kc < '1' + filterNames.length && !shift) {
+    int nf = kc - '1';
+    action("f" + nf);
+    message = "필터 적용: " + filterNames[nf] + " (단축키 " + (nf + 1) + ")";
+    return;
+  }
+  if (editable() && collageMode == 0 && kc == '0' && !shift) {
+    action("reset");
+    message = "현재 사진 편집 설정을 초기화했습니다. (단축키 0)";
+    return;
+  }
+
+  // 보관함 이전 / 다음 사진 이동 (↑/↓ 또는 [/])
+  if (!live && !photos.isEmpty() && (kc == UP || kc == '[' || ch == '[')) {
+    selectPhotoByIndex(max(0, selected - 1));
+    return;
+  }
+  if (!live && !photos.isEmpty() && (kc == DOWN || kc == ']' || ch == ']')) {
+    selectPhotoByIndex(min(photos.size() - 1, selected < 0 ? 0 : selected + 1));
+    return;
+  }
+
+  // Space: 웹캠 촬영 또는 현재 사진 네 컷 선택/해제
+  if (kc == ' ' || ch == ' ') {
+    if (live && rawFrame != null) {
+      action("capture");
+    } else if (!live && selected >= 0 && !cropping) {
+      togglePickForPhoto(selected);
+    }
+    return;
+  }
+
+  // 회전(R), 좌우 반전(F), 비교/셀채움(C), 날짜스탬프(D), 자르기(X / Enter), 삭제(Delete / Backspace)
+  if ((kc == 'R' || ch == 'r' || ch == 'R') && editable() && collageMode == 0 && !cropping) {
+    action("rotate");
+    message = "90° 회전했습니다. (단축키 R)";
+    return;
+  }
+  if ((kc == 'F' || ch == 'f' || ch == 'F') && editable() && collageMode == 0 && !cropping) {
+    action("flip");
+    message = "좌우 반전을 전환했습니다. (단축키 F)";
+    return;
+  }
+  if (kc == 'C' || ch == 'c' || ch == 'C') {
+    if (collageMode > 0) action("cellfit");
+    else if (selected >= 0 && !live && !cropping) action("compare");
+    return;
+  }
+  if (kc == 'D' || ch == 'd' || ch == 'D') {
+    if (collageMode > 0) action("stamp");
+    else if (editable() && !cropping) action("photostamp");
+    return;
+  }
+  if ((kc == 'X' || ch == 'x' || ch == 'X') && selected >= 0 && !live && collageMode == 0) {
+    action("crop");
+    return;
+  }
+  if ((kc == ENTER || kc == RETURN || ch == '\n' || ch == '\r') && cropping && draggingCrop) {
+    action("applycrop");
+    return;
+  }
+  if ((kc == DELETE || kc == BACKSPACE || ch == DELETE || ch == BACKSPACE) && !live && collageMode == 0 && !cropping && selected >= 0) {
+    deletePhoto(selected);
+  }
+}
+
+void selectPhotoByIndex(int idx) {
+  if (idx < 0 || idx >= photos.size()) return;
+  selected = idx;
+  if (selected < listOffset) listOffset = selected;
+  else if (selected >= listOffset + 5) listOffset = selected - 4;
+  compare = draggingSplit = cropping = draggingCrop = false;
+  changed();
+  message = "사진 선택 (" + (selected + 1) + " / " + photos.size() + "): " + photos.get(selected).name;
+}
+
+void togglePickForPhoto(int idx) {
+  if (idx < 0 || idx >= photos.size()) return;
+  if (picks.contains(idx)) {
+    picks.remove((Integer) idx);
+    message = "네 컷 선택 해제: " + photos.get(idx).name + " (" + picks.size() + " / 4)";
+  } else if (picks.size() < 4) {
+    picks.add(idx);
+    message = "네 컷 " + picks.size() + "번으로 선택됨: " + photos.get(idx).name + " (" + picks.size() + " / 4)";
+  } else {
+    message = "네 장까지 선택할 수 있습니다.";
+  }
+  if (collageMode == 2) {
+    if (picks.size() != 4) collageMode = 0;
+    dirty = true;
   }
 }
 void mouseWheel(processing.event.MouseEvent event) {
@@ -247,6 +457,7 @@ void mouseWheel(processing.event.MouseEvent event) {
 }
 
 void action(String id) {
+  if(id.equals("help")) { showHelp = !showHelp; return; }
   if(id.equals("import")) { cancelBooth(null); dialogOpen=true; selectInput("JPG 또는 PNG 사진 선택", "photoChosen"); }
   else if(id.equals("camera")) { if(live){cancelBooth(null);stopCamera();changed();}else startCamera(); }
   else if(id.equals("capture")) {
@@ -267,14 +478,20 @@ void action(String id) {
   else if(id.startsWith("preset")) applySavedPreset(id.charAt(6) - '0');
   else if(id.equals("clearpreset")) clearAllPresets();
   else if(id.startsWith("save")) beginSave(id.equals("savejpg"));
-  else if(id.length()==2 && id.charAt(0)=='f') {
+  else if(id.length()==2 && id.charAt(0)=='f' && id.charAt(1)>='0' && id.charAt(1)<'0'+filterNames.length) {
     int nf=id.charAt(1)-'0';
     if(currentEdit().filter!=nf){ pushUndoSnapshot(currentEdit()); currentEdit().filter=nf; changed(); }
   }
   else if(id.equals("flip")) { pushUndoSnapshot(currentEdit()); currentEdit().flip=!currentEdit().flip; currentEdit().clearCrop(); changed(); }
   else if(id.equals("rotate")) { pushUndoSnapshot(currentEdit()); currentEdit().turns=(currentEdit().turns+1)%4; currentEdit().clearCrop(); changed(); }
+  else if(id.equals("photostamp")) {
+    pushUndoSnapshot(currentEdit());
+    currentEdit().dateStamp = !currentEdit().dateStamp;
+    changed();
+    message = currentEdit().dateStamp ? "레트로 필름 날짜 스탬프('YY MM DD)를 켰습니다." : "필름 날짜 스탬프를 껐습니다.";
+  }
   else if(id.equals("reset")) {
-    Edit def=new Edit();
+    Edit def=new Edit(); def.seed=currentEdit().seed;
     if(!currentEdit().sameAs(def)){ pushUndoSnapshot(currentEdit()); if(live)cameraEdit=def;else photos.get(selected).edit=def; }
     cropping=draggingCrop=false;changed();
   }
@@ -297,7 +514,37 @@ void action(String id) {
   else if(id.equals("back"))changed();
   else if(id.equals("collage1") || id.equals("collage4")) {collageMode=id.equals("collage1")?1:2;cropping=draggingCrop=compare=false;dirty=true;}
   else if(id.equals("layout")) {collageStrip=!collageStrip;dirty=true;}
+  else if(id.equals("cellfit")) {
+    collageCover = !collageCover;
+    dirty = true;
+    message = collageCover ? "네 컷 셀 채움: 꽉 채우기 (중앙 크롭으로 여백 없이 채움)" : "네 컷 셀 채움: 비율 맞춤 (사진 전체가 보이도록 맞춤)";
+  }
+  else if(id.equals("filmframe")) {
+    collageFilm = !collageFilm;
+    dirty = true;
+    message = collageFilm ? "35mm 필름 타공 프레임을 적용했습니다. 우측 '필름톤 변경'으로 색감을 바꿀 수 있습니다." : "기본 네 컷 프레임으로 전환했습니다.";
+  }
   else if(id.equals("stamp")) {collageStamp=!collageStamp;dirty=true;}
+  else if(id.equals("caption")) { openCaptionDialog(); }
+  else if(id.equals("captionpreset")) {
+    captionPresetIdx = (captionPresetIdx + 1) % captionPresets.length;
+    collageTitle = captionPresets[captionPresetIdx][0];
+    collageSub = captionPresets[captionPresetIdx][1];
+    dirty = true;
+    message = "스탬프 문구 프리셋 적용: " + currentStampSummary();
+  }
+  else if(id.equals("captionreset")) {
+    captionPresetIdx = 0;
+    collageTitle = "MY FILTER STUDIO";
+    collageSub = "";
+    dirty = true;
+    message = "스탬프 문구를 기본값으로 초기화했습니다.";
+  }
+  else if(id.equals("datefmt")) {
+    collageDateMode = (collageDateMode + 1) % 4;
+    dirty = true;
+    message = "네 컷 날짜 표시 형식: " + dateModeLabel();
+  }
   else if(id.equals("margin")) {margin=margin>=80?0:margin+16;dirty=true;}
   else if(id.equals("paper")) {bgIndex=(bgIndex+1)%paper.length;dirty=true;}
   else if(id.equals("device")) {
@@ -520,4 +767,126 @@ void clearAllPresets() {
   nextPresetSlot = 0;
   savePresetsToDisk();
   message = "저장된 모든 프리셋을 비웠습니다.";
+}
+
+void resetSliderToDefault(Slider s) {
+  Edit baseBefore = (lastSliderPreEdit != null) ? lastSliderPreEdit : currentEdit().copy();
+  ArrayList<Edit> u = currentUndo();
+  while (u.size() > lastSliderPreUndoSize) u.remove(u.size() - 1);
+  Edit after = currentEdit().copy();
+  applySliderDefault(after, s.id);
+  if (!baseBefore.sameAs(after)) pushUndoSnapshot(baseBefore);
+  applySliderDefault(currentEdit(), s.id);
+  activeSlider = null;
+  sliderBefore = null;
+  lastSliderClickId = "";
+  lastSliderPreEdit = null;
+  changed();
+  float d = sliderDefaultValue(s.id);
+  String valTxt = s.id.equals("brightness") ? str(round(d)) : nf(d, 1, 2);
+  message = s.label + " 슬라이더를 기본값(" + valTxt + ")으로 되돌렸습니다.";
+}
+
+boolean isDefaultCaption() {
+  return "MY FILTER STUDIO".equals(collageTitle) && (collageSub == null || collageSub.length() == 0);
+}
+
+String dateModeLabel() {
+  if (collageDateMode == 1) return formatCollageDate(1) + " (필름식)";
+  if (collageDateMode == 2) return formatCollageDate(2);
+  if (collageDateMode == 3) return "숨김 (문구만)";
+  return formatCollageDate(0);
+}
+
+String currentStampSummary() {
+  String t = collageTitle == null ? "" : collageTitle.trim();
+  String d = formatCollageDate(collageDateMode);
+  String sub = (collageSub != null && collageSub.trim().length() > 0) ? collageSub.trim() : (collageStrip ? "PHOTO BOOTH" : "FOUR CUTS");
+  String line2 = d.length() > 0 ? (sub.length() > 0 ? d + " · " + sub : d) : sub;
+  if (t.length() == 0) return line2;
+  return t + "  /  " + line2;
+}
+
+void drawDragOverlay() {
+  noStroke();
+  fill(10, 15, 24, 196);
+  rect(14, 96, 1172, 720, 12);
+  noFill();
+  stroke(80, 236, 196, 235);
+  strokeWeight(3);
+  rect(30, 112, 1140, 688, 12);
+  noStroke();
+  fill(20, 29, 43, 242);
+  rect(350, 378, 500, 152, 14);
+  stroke(80, 236, 196, 160);
+  strokeWeight(1.5f);
+  noFill();
+  rect(350, 378, 500, 152, 14);
+  noStroke();
+  fill(80, 236, 196);
+  textAlign(CENTER, CENTER);
+  textSize(13);
+  text("DRAG & DROP IMPORT", 600, 412);
+  fill(242);
+  textSize(20);
+  text("여기에 놓아 사진을 보관함에 추가하세요", 600, 448);
+  fill(158, 174, 196);
+  textSize(12);
+  text("JPG · PNG 여러 장 또는 사진 폴더 동시 드롭 지원", 600, 486);
+  textAlign(LEFT, BASELINE);
+}
+
+void drawHelpOverlay() {
+  noStroke();
+  fill(8, 12, 20, 200);
+  rect(0, 80, 1200, 820);
+  float cx = 290, cy = 165, cw = 620, ch = 530;
+  fill(22, 28, 40, 248);
+  rect(cx, cy, cw, ch, 14);
+  noFill();
+  stroke(75, 208, 178, 170);
+  strokeWeight(1.5f);
+  rect(cx, cy, cw, ch, 14);
+  noStroke();
+  fill(80, 236, 196);
+  textSize(17);
+  text("키보드 단축키 & 빠른 조작 안내", cx + 28, cy + 38);
+  fill(145, 159, 180);
+  textSize(12);
+  textAlign(RIGHT, BASELINE);
+  text("아무 곳이나 클릭하거나 H / ? / ESC 키로 닫기", cx + cw - 28, cy + 38);
+  textAlign(LEFT, BASELINE);
+  stroke(54, 66, 86);
+  strokeWeight(1);
+  line(cx + 26, cy + 54, cx + cw - 26, cy + 54);
+  noStroke();
+  String[][] rows = {
+    {"1 ~ 9", "우측 3×3 필터 즉시 전환 (1: 원본 ~ 9: 듀오톤)"},
+    {"0", "현재 사진 편집 설정 초기화"},
+    {"↑ / ↓  (또는 [ / ])", "보관함 이전 · 다음 사진 선택 (목록 자동 스크롤)"},
+    {"Space", "현재 사진 네 컷 선택/해제 · 웹캠 켜짐 시 즉시 촬영"},
+    {"R  /  F", "90° 회전 (R)  ·  좌우 반전 (F)"},
+    {"C", "원본 분할비교 토글 (네 컷 모드에서는 셀 채움 토글)"},
+    {"D", "필름 날짜 스탬프 토글 (네 컷 모드에서는 하단 스탬프 토글)"},
+    {"X  /  Enter", "자르기 영역 모드 (X)  ·  드래그한 자르기 적용 (Enter)"},
+    {"Delete / Backspace", "현재 선택된 사진을 보관함에서 삭제"},
+    {"Ctrl+Z / Ctrl+Y", "실행 취소 (Ctrl+Z)  ·  다시 실행 (Ctrl+Y, Ctrl+Shift+Z)"},
+    {"Ctrl+O / Ctrl+S", "사진 불러오기 (Ctrl+O) · PNG 저장 (Ctrl+S) · JPG 저장 (Ctrl+Shift+S)"},
+    {"ESC", "자르기 · 분할비교 · 4컷 촬영 · 네 컷 · 웹캠 취소 및 복귀"},
+    {"슬라이더 더블클릭", "해당 슬라이더(밝기·대비·채도·강도·크기) 기본값으로 초기화"},
+    {"파일 드래그 앤 드롭", "탐색기에서 JPG/PNG 여러 장 또는 폴더를 창에 놓아 즉시 추가"}
+  };
+  for (int i = 0; i < rows.length; i++) {
+    float ry = cy + 84 + i * 31;
+    fill(34, 43, 60);
+    rect(cx + 28, ry - 16, 156, 23, 5);
+    fill(114, 234, 204);
+    textSize(11);
+    textAlign(CENTER, CENTER);
+    text(rows[i][0], cx + 106, ry - 5);
+    textAlign(LEFT, BASELINE);
+    fill(222, 230, 240);
+    textSize(12);
+    text(rows[i][1], cx + 198, ry);
+  }
 }
