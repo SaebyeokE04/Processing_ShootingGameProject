@@ -7,11 +7,31 @@ class Edit {
   Edit copy(){
     Edit e=new Edit();e.filter=filter;e.turns=turns;e.seed=seed;e.brightness=brightness;e.contrast=contrast;e.saturation=saturation;e.strength=strength;e.pixel=pixel;e.flip=flip;e.cx=cx;e.cy=cy;e.cw=cw;e.ch=ch;return e;
   }
+  boolean sameAs(Edit o){
+    if(o==null)return false;
+    return filter==o.filter && turns==o.turns && flip==o.flip
+      && abs(brightness-o.brightness)<0.01f && abs(contrast-o.contrast)<0.001f
+      && abs(saturation-o.saturation)<0.001f && abs(strength-o.strength)<0.001f
+      && abs(pixel-o.pixel)<0.001f
+      && abs(cx-o.cx)<0.0001f && abs(cy-o.cy)<0.0001f
+      && abs(cw-o.cw)<0.0001f && abs(ch-o.ch)<0.0001f;
+  }
+  void applyPreset(Edit p){
+    filter=p.filter; brightness=p.brightness; contrast=p.contrast;
+    saturation=p.saturation; strength=p.strength; pixel=p.pixel;
+  }
+}
+class Preset {
+  String label;
+  Edit edit;
+  Preset(String l, Edit e){ label=l; edit=e.copy(); }
 }
 class Photo {
   PImage original,thumb;
   String name;
   Edit edit=new Edit();
+  ArrayList<Edit> undoStack=new ArrayList<Edit>();
+  ArrayList<Edit> redoStack=new ArrayList<Edit>();
   Photo(PImage source,String title){
     original=source; name=title; thumb=source.get();
     if(max(thumb.width,thumb.height)>600){float s=600.0f/max(thumb.width,thumb.height);thumb.resize(max(1,round(thumb.width*s)),max(1,round(thumb.height*s)));}
@@ -36,7 +56,9 @@ class Slider {
 void slider(String id,String label,float value,float lo,float hi,float y,boolean enabled){
   Slider s=new Slider(id,y,value,lo,hi,enabled);sliders.add(s);
   fill(enabled?color(186,198,215):color(99,111,129));textSize(12);text(label,918,y+8);textAlign(RIGHT);text(id.equals("brightness")?str(round(value)):nf(value,1,2),1170,y+8);textAlign(LEFT);
-  fill(51,61,78);rect(918,y+26,252,4,2);fill(enabled?color(75,208,178):color(82,98,110));ellipse(map(value,lo,hi,918,1170),y+28,13,13);
+  fill(51,61,78);rect(918,y+26,252,4,2);
+  if(id.equals("brightness")||id.equals("contrast")||id.equals("saturation")){fill(84,98,120);rect(1043,y+22,2,12,1);}
+  fill(enabled?color(75,208,178):color(82,98,110));ellipse(map(value,lo,hi,918,1170),y+28,13,13);
 }
 void setSlider(Slider s){
   float v=map(constrain(mx,918,1170),918,1170,s.lo,s.hi);Edit e=currentEdit();

@@ -147,3 +147,54 @@ class CameraTask implements Runnable {
   }
 }
 void exit(){stopCamera();super.exit();}
+
+void loadPresets() {
+  for (int i = 0; i < presets.length; i++) presets[i] = null;
+  File f = new File(sketchPath("presets.json"));
+  if (!f.exists()) return;
+  try {
+    JSONArray arr = loadJSONArray(f.getAbsolutePath());
+    if (arr == null) return;
+    for (int i = 0; i < min(arr.size(), presets.length); i++) {
+      if (arr.isNull(i)) continue;
+      JSONObject obj = arr.getJSONObject(i);
+      if (obj == null) continue;
+      Edit e = new Edit();
+      e.filter = constrain(obj.getInt("filter", 0), 0, filterNames.length - 1);
+      e.brightness = constrain(obj.getFloat("brightness", 0), -100, 100);
+      e.contrast = constrain(obj.getFloat("contrast", 1), 0, 2);
+      e.saturation = constrain(obj.getFloat("saturation", 1), 0, 2);
+      e.strength = constrain(obj.getFloat("strength", 1), 0, 1);
+      e.pixel = constrain(obj.getFloat("pixel", 1.5f), 0.3f, 5);
+      String lbl = obj.getString("label", filterNames[e.filter]);
+      presets[i] = new Preset(lbl, e);
+    }
+  } catch (Exception ex) {
+    println("[프리셋 로드 실패] " + ex);
+  }
+}
+
+void savePresetsToDisk() {
+  try {
+    JSONArray arr = new JSONArray();
+    for (int i = 0; i < presets.length; i++) {
+      if (presets[i] == null) {
+        arr.setJSONObject(i, null);
+      } else {
+        Edit e = presets[i].edit;
+        JSONObject obj = new JSONObject();
+        obj.setString("label", presets[i].label);
+        obj.setInt("filter", e.filter);
+        obj.setFloat("brightness", e.brightness);
+        obj.setFloat("contrast", e.contrast);
+        obj.setFloat("saturation", e.saturation);
+        obj.setFloat("strength", e.strength);
+        obj.setFloat("pixel", e.pixel);
+        arr.setJSONObject(i, obj);
+      }
+    }
+    saveJSONArray(arr, sketchPath("presets.json"));
+  } catch (Exception ex) {
+    message = "프리셋 파일 저장 실패: " + ex.getMessage();
+  }
+}

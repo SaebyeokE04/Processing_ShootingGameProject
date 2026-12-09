@@ -41,6 +41,13 @@ PImage renderImage(PImage src, Edit e, int limit, boolean uncropped) {
       float edge=1-constrain((sqrt(gx*gx+gy*gy)-40)/160,0,0.92f);
       r=quant(br,5)*edge;g=quant(bg,5)*edge;b=quant(bb,5)*edge;
     }
+    if(e.filter==6){
+      // 색수차 (RGB Shift): R은 왼쪽, B는 오른쪽으로 어긋나게 샘플링한다.
+      float shift=0.004f+0.014f*e.strength;
+      int cr=sample(src,e,constrain(u-shift,0,1),v);
+      int cb=sample(src,e,constrain(u+shift,0,1),v);
+      r=(cr>>16)&255; g=bg; b=cb&255;
+    }
     // 강도는 원본과 필터 결과의 선형 보간. 그 다음 밝기/대비/채도를 적용한다.
     r=lerp(br,constrain(r,0,255),e.strength);g=lerp(bg,constrain(g,0,255),e.strength);b=lerp(bb,constrain(b,0,255),e.strength);
     float gray=0.2126f*r+0.7152f*g+0.0722f*b;
@@ -64,24 +71,74 @@ int sample(PImage src,Edit e,float u,float v){
 }
 
 PImage makeCollage(boolean highResolution){
-  int size=highResolution?2048:800;
-  int gap=round(margin*size/2048.0f), cell=(size-3*gap)/2;
-  PImage out=createImage(size,size,RGB);out.loadPixels();java.util.Arrays.fill(out.pixels,paper[bgIndex]);
-  int[] four={0,1,2,3};
-  for(int k=0;k<4;k++){
-    Photo p=photos.get(collageMode==1?selected:picks.get(k));Edit e=p.edit.copy();
-    if(collageMode==1)e.filter=four[k];
-    PImage tile=renderImage(p.original,e,cell,false);tile.loadPixels();
+  int bg = paper[bgIndex];
+  int outW, outH, gap, cellW, cellH, footer = 0;
+  if (collageStrip) {
+    outW = highResolution ? 900 : 360;
+    gap = round(margin * outW / 900.0f);
+    cellW = max(1, outW - 2 * gap);
+    cellH = max(1, round(cellW * 0.68f));
+    footer = collageStamp ? round(outW * 0.22f) : 0;
+    outH = gap + 4 * (cellH + gap) + footer;
+  } else {
+    outW = highResolution ? 2048 : 800;
+    gap = round(margin * outW / 2048.0f);
+    cellW = max(1, (outW - 3 * gap) / 2);
+    cellH = cellW;
+    footer = collageStamp ? round(outW * 0.085f) : 0;
+    outH = outW + footer;
+  }
+  PImage out = createImage(outW, outH, RGB);
+  out.loadPixels();
+  java.util.Arrays.fill(out.pixels, bg);
+  int[] four = {0, 1, 2, 3};
+  for (int k = 0; k < 4; k++) {
+    Photo p = photos.get(collageMode == 1 ? selected : picks.get(k));
+    Edit e = p.edit.copy();
+    if (collageMode == 1) e.filter = four[k];
+    PImage tile = renderImage(p.original, e, max(cellW, cellH), false);
+    tile.loadPixels();
     // 셀에 비율 유지하여 맞춤: 사진을 임의로 잘라내거나 늘리지 않는다.
-    float sc=min(cell/(float)tile.width,cell/(float)tile.height);
-    int tw=max(1,round(tile.width*sc)),th=max(1,round(tile.height*sc));
-    int left=gap+(k%2)*(cell+gap)+(cell-tw)/2,top=gap+(k/2)*(cell+gap)+(cell-th)/2;
-    for(int y=0;y<th;y++)for(int x=0;x<tw;x++){
-      int c=tile.pixels[min(tile.height-1,y*tile.height/th)*tile.width+min(tile.width-1,x*tile.width/tw)];
-      float a=((c>>>24)&255)/255.0f;int bg=paper[bgIndex];
-      int r=round(lerp((bg>>16)&255,(c>>16)&255,a)),g=round(lerp((bg>>8)&255,(c>>8)&255,a)),b=round(lerp(bg&255,c&255,a));
-      out.pixels[(top+y)*size+left+x]=0xff000000|(r<<16)|(g<<8)|b;
+    float sc = min(cellW / (float)tile.width, cellH / (float)tile.height);
+    int tw = max(1, round(tile.width * sc)), th = max(1, round(tile.height * sc));
+    int cellX = collageStrip ? gap : gap + (k % 2) * (cellW + gap);
+    int cellY = collageStrip ? gap + k * (cellH + gap) : gap + (k / 2) * (cellH + gap);
+    int left = cellX + (cellW - tw) / 2, top = cellY + (cellH - th) / 2;
+    for (int y = 0; y < th; y++) for (int x = 0; x < tw; x++) {
+      int c = tile.pixels[min(tile.height - 1, y * tile.height / th) * tile.width + min(tile.width - 1, x * tile.width / tw)];
+      float a = ((c >>> 24) & 255) / 255.0f;
+      int r = round(lerp((bg >> 16) & 255, (c >> 16) & 255, a));
+      int g = round(lerp((bg >> 8) & 255, (c >> 8) & 255, a));
+      int b = round(lerp(bg & 255, c & 255, a));
+      out.pixels[(top + y) * outW + left + x] = 0xff000000 | (r << 16) | (g << 8) | b;
     }
   }
-  out.updatePixels();return out;
+  out.updatePixels();
+  if (collageStamp && footer > 0) {
+    PGraphics pg = createGraphics(outW, outH);
+    pg.beginDraw();
+    pg.image(out, 0, 0);
+    boolean darkPaper = luma(bg) < 128;
+    int inkMain = darkPaper ? color(236, 240, 246) : color(36, 42, 54);
+    int inkSub = darkPaper ? color(152, 166, 188) : color(104, 114, 130);
+    int lineCol = darkPaper ? color(70, 82, 102) : color(188, 194, 204);
+    float fy = outH - footer;
+    pg.stroke(lineCol);
+    pg.strokeWeight(max(1, outW / 600.0f));
+    pg.line(gap, fy + footer * 0.14f, outW - gap, fy + footer * 0.14f);
+    pg.noStroke();
+    float titleSize = max(12, footer * (collageStrip ? 0.23f : 0.30f));
+    float dateSize = max(10, footer * (collageStrip ? 0.16f : 0.21f));
+    pg.textAlign(CENTER, CENTER);
+    pg.fill(inkMain);
+    pg.textFont(createFont(uiFontName, titleSize, true));
+    pg.text("MY FILTER STUDIO", outW / 2.0f, fy + footer * 0.44f);
+    pg.fill(inkSub);
+    pg.textFont(createFont(uiFontName, dateSize, true));
+    String stampDate = nf(year(), 4) + "." + nf(month(), 2) + "." + nf(day(), 2);
+    pg.text(stampDate + (collageStrip ? "  ·  PHOTO BOOTH" : "  ·  FOUR CUTS"), outW / 2.0f, fy + footer * 0.74f);
+    pg.endDraw();
+    return pg.get();
+  }
+  return out;
 }
