@@ -15,7 +15,7 @@ volatile String textFilterInput;
 volatile boolean textFilterInputDone=false;
 
 void openTextFilter(){
-  if(!editable() || countingDown || cropping || captureReview || dialogOpen)return;
+  if(!editable() || countingDown || boothActive || cropping || captureReview || dialogOpen)return;
   if(live && rawFrame==null){message="웹캠 화면이 준비된 뒤 사용하세요.";return;}
   textFilterWasLive=live;textFilterPhoto=live?null:photos.get(selected);
   textFilterOriginalEdit=currentEdit();textFilterBefore=currentEdit().copy();
@@ -35,12 +35,13 @@ boolean textFilterTargetValid(){
   return !live && selected>=0 && selected<photos.size() && photos.get(selected)==textFilterPhoto && textFilterPhoto.edit==textFilterOriginalEdit && sameFilterEdit(textFilterPhoto.edit,textFilterBefore);
 }
 boolean sameFilterEdit(Edit a,Edit b){
-  return a.filter==b.filter && a.brightness==b.brightness && a.contrast==b.contrast && a.saturation==b.saturation && a.strength==b.strength && a.pixel==b.pixel && a.turns==b.turns && a.flip==b.flip && a.cx==b.cx && a.cy==b.cy && a.cw==b.cw && a.ch==b.ch;
+  return a.seed==b.seed && a.dateStamp==b.dateStamp && a.filter==b.filter && a.brightness==b.brightness && a.contrast==b.contrast && a.saturation==b.saturation && a.strength==b.strength && a.pixel==b.pixel && a.turns==b.turns && a.flip==b.flip && a.cx==b.cx && a.cy==b.cy && a.cw==b.cw && a.ch==b.ch;
 }
 void textFilterAction(String id){
   if(id.equals("text_close")){closeTextFilter();return;}
   if(id.equals("text_apply")){
     if(textFilterSuggestion==null || textFilterAfterImage==null || textFilterTask!=null || !textFilterTargetValid()){textFilterStatus="적용 대상이 바뀌었거나 추천이 없습니다. 창을 닫고 다시 열어 주세요.";return;}
+    pushUndoSnapshot(currentEdit());
     Edit settings=textFilterSuggestion.settings.copy();
     if(textFilterWasLive)cameraEdit=settings;else textFilterPhoto.edit=settings;
     closeTextFilter();changed();message="문장으로 설정한 필터를 적용했습니다. 슬라이더로 계속 조절할 수 있습니다.";return;

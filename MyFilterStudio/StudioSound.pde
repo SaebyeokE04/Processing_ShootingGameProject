@@ -42,10 +42,11 @@ String soundStatus(){
   return studioSound.playing?"음악 재생 중":"음악 일시정지";
 }
 void drawMainSoundControls(){
-  button("soundtoggle",soundEnabled?"소리 ON":"소리 OFF",682,21,94,38,soundEnabled,true);
-  button("sounddown","-",784,21,30,38,false,true);
-  fill(192,208,220);textSize(12);textAlign(CENTER,CENTER);text(round(soundVolume*100)+"%",850,40);textAlign(LEFT,BASELINE);
-  button("soundup","+",886,21,30,38,false,true);
+  button("soundtoggle",soundEnabled?"소리 ON":"소리 OFF",330,63,90,24,soundEnabled,true);
+  button("sounddown","-",428,63,28,24,false,true);
+  fill(192,208,220);textSize(11);textAlign(CENTER,CENTER);text(round(soundVolume*100)+"%",484,75);textAlign(LEFT,BASELINE);
+  button("soundup","+",512,63,28,24,false,true);
+  fill(142,159,180);textSize(11);text(soundStatus(),552,80);
 }
 void drawReviewSoundControls(){
   fill(13,19,29);noStroke();rect(208,580,784,50,6);

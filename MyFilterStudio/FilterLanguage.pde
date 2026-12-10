@@ -9,6 +9,9 @@ String localFilterJSON(String prompt,Edit before) throws Exception{
   if(hasAny(text,"필름","따뜻","빈티지","film"))styles.add(3);
   if(hasAny(text,"픽셀아트","도트","pixelart") || (text.contains("레트로") && !text.contains("필름")))styles.add(4);
   if(hasAny(text,"만화","카툰","웹툰","cartoon"))styles.add(5);
+  if(hasAny(text,"색수차","rgbshift","chromatic"))styles.add(6);
+  if(hasAny(text,"하프톤","망점","halftone"))styles.add(7);
+  if(hasAny(text,"듀오톤","duotone"))styles.add(8);
   if(styles.size()>1)throw new Exception("한 번에 필터 한 가지를 선택해 주세요. 밝기·대비·채도·강도는 함께 쓸 수 있습니다.");
   if(!styles.isEmpty()){
     recognized=true;e.filter=styles.iterator().next();e.strength=1;
@@ -31,7 +34,7 @@ String localFilterJSON(String prompt,Edit before) throws Exception{
   v=filterNumber(prompt,"대비|contrast",false);if(v!=null){e.contrast=v;recognized=true;}
   v=filterNumber(prompt,"채도|saturation",false);if(v!=null){e.saturation=v;recognized=true;}
   v=filterNumber(prompt,"(?:필터\\s*)?강도|strength",true);if(v!=null){e.strength=v;recognized=true;}
-  v=filterNumber(prompt,"픽셀\\s*크기|pixel",false);if(v!=null){e.pixel=v;recognized=true;}
+  v=filterNumber(prompt,"(?:픽셀|망점)\\s*크기|pixel",false);if(v!=null){e.pixel=v;recognized=true;}
   if(!recognized)throw new Exception("인식한 색상 요청이 없습니다. 예시 문장을 사용하거나 필터 이름/밝기/대비/채도/강도를 적어 주세요.");
   JSONObject result=filterEditJSON(e);result.setString("explanation","키워드와 수치로 색상 설정을 만들었습니다. 표시된 결과를 확인한 뒤 적용하세요.");
   return result.toString();
@@ -49,7 +52,7 @@ Float filterNumber(String prompt,String key,boolean strength) throws Exception{
   return last;
 }
 JSONObject filterEditJSON(Edit e){
-  String[] codes={"original","grayscale","sepia","film","pixel","cartoon"};
+  String[] codes={"original","grayscale","sepia","film","pixel","cartoon","chromatic","halftone","duotone"};
   JSONObject json=new JSONObject();json.setString("filter",codes[e.filter]);
   json.setFloat("brightness",e.brightness);json.setFloat("contrast",e.contrast);json.setFloat("saturation",e.saturation);
   json.setFloat("strength",e.strength);json.setFloat("pixel",e.pixel);return json;
@@ -63,7 +66,7 @@ FilterSuggestion decodeFilterSuggestion(String reply,Edit before) throws Excepti
   Edit e=before.copy();boolean any=false;
   if(json.hasKey("filter")){
     String code=json.getString("filter").trim().toLowerCase(java.util.Locale.ROOT);
-    String[] codes={"original","grayscale","sepia","film","pixel","cartoon"};int index=-1;
+    String[] codes={"original","grayscale","sepia","film","pixel","cartoon","chromatic","halftone","duotone"};int index=-1;
     for(int i=0;i<codes.length;i++)if(code.equals(codes[i]) || code.equals(filterNames[i]))index=i;
     if(index<0)throw new Exception("지원하지 않는 필터 이름입니다.");e.filter=index;any=true;
   }
