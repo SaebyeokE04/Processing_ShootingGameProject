@@ -9,6 +9,8 @@ application.*/
 out/
 build/
 MyFilterStudio/studio_result.*
+studio_video_*/
+studio_gif_*/
 
 # 운영체제 파일
 .DS_Store

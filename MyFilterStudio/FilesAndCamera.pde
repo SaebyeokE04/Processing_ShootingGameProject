@@ -70,7 +70,7 @@ void beginCameraTask(boolean listOnly){
     message="이전 카메라 작업이 아직 응답하지 않습니다. 사진 편집은 가능하며, 재연결은 앱 재실행 후 시도하세요.";return;
   }
   stopCamera();
-  if(!listOnly){cropping=draggingCrop=false;collageMode=0;compare=false;live=true;preview=null;}
+  if(!listOnly){cropping=draggingCrop=false;collageMode=0;compare=false;live=true;preview=null;videoBuffer.clear();lastRecordedSource=null;}
   cameraTask=new CameraTask(listOnly,devices.clone(),deviceIndex);
   cameraTask.worker=new Thread(cameraTask,"Studio-camera");
   cameraTask.worker.setDaemon(true); // 응답 없는 드라이버 때문에 작업 스레드가 앱 종료를 막지 않도록 한다.
@@ -95,6 +95,8 @@ void pollCamera(){
   }
 }
 void stopCamera(){
+  cancelCountdown(false);
+  if(live)freezeVideoClip();
   live=false;rawFrame=null;
   // draw()에서 stop/dispose를 호출하면 종료 시에도 화면이 멈출 수 있다.
   // 플래그만 전달하고 Capture 생성·읽기·해제는 모두 같은 작업 스레드가 맡는다.
@@ -146,4 +148,4 @@ class CameraTask implements Runnable {
     }
   }
 }
-void exit(){stopCamera();super.exit();}
+void exit(){stopCamera();stopStudioSound();super.exit();}
