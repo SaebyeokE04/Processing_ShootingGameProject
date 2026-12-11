@@ -44,7 +44,10 @@ JSONObject providerBody(JSONObject request,int provider)throws Exception{
   String system=request.getString("system");String user=request.getJSONArray("messages").getJSONObject(0).getString("content");
   int limit=request.getInt("max_tokens");JSONObject body=new JSONObject();
   if(provider==AI_OPENAI){
-    body.setString("model",model);body.setString("instructions",system);body.setString("input",user);body.setInt("max_output_tokens",max(4096,limit));body.setBoolean("store",false);
+    body.setString("model",model);body.setString("instructions",system);
+    // JSON 모드는 instructions만이 아니라 실제 input에도 JSON 출력 지시가 있어야 한다.
+    // 한국어 목표와 숫자 통계만 있는 요청에서도 API의 입력 검사를 통과하도록 고정 지시를 붙인다.
+    body.setString("input","Return exactly one JSON object following the instructions.\n"+user);body.setInt("max_output_tokens",max(4096,limit));body.setBoolean("store",false);
     JSONObject format=new JSONObject();format.setString("type","json_object");JSONObject text=new JSONObject();text.setJSONObject("format",format);body.setJSONObject("text",text);
     if(model.equals("gpt-6.1-terra")){JSONObject reasoning=new JSONObject();reasoning.setString("effort","low");body.setJSONObject("reasoning",reasoning);}
   }else if(provider==AI_CLAUDE){
@@ -76,10 +79,30 @@ String callStudioAI(JSONObject request)throws Exception{
   }catch(java.net.http.HttpTimeoutException ex){throw new Exception("AI 연결 시간이 초과되었습니다. 다시 시작해 주세요.");}
   catch(java.io.IOException ex){throw new Exception("AI 서버 연결 실패. 인터넷과 API 설정을 확인하세요.");}
 }
+// 오류 원문을 출력하지 않고 알려진 오류 유형/항목만 한국어 안내로 바꾼다.
+String providerHTTPError(int provider,int status,String body){
+  String prefix=providerShort(provider)+" 요청 오류 (HTTP "+status+"): ";
+  if(provider==AI_OPENAI && (status==400||status==404)){
+    try{
+      JSONObject root=new JSONObject(new java.io.StringReader(body));JSONObject error=root.getJSONObject("error");
+      String code=error.isNull("code")?"":error.getString("code","");
+      String param=error.isNull("param")?"":error.getString("param","");
+      String message=error.getString("message","").toLowerCase(java.util.Locale.ROOT);
+      if(code.equals("model_not_found")||param.equals("model"))return prefix+"모델 ID 또는 계정의 모델 접근 권한을 확인하세요.";
+      if(message.contains("input")&&message.contains("json")&&(message.contains("contain")||message.contains("include")))return prefix+"입력의 JSON 출력 지시를 확인하세요. 최신 스케치를 다시 실행하세요.";
+      if(code.equals("context_length_exceeded"))return prefix+"입력이 모델의 길이 한도를 넘었습니다. 분위기 문장을 줄여 주세요.";
+      if(code.equals("unsupported_parameter")||code.equals("unsupported_value")||code.equals("invalid_json_schema")){
+        String field="";for(String allowed:new String[]{"input","text.format","text.format.type","reasoning.effort","max_output_tokens","store"})if(allowed.equals(param))field=" ("+allowed+")";
+        return prefix+"선택한 모델이 요청 옵션을 지원하지 않습니다"+field+".";
+      }
+    }catch(Exception ignored){} // 서버 원문·키·임의 필드 이름을 예외나 로그에 넣지 않는다.
+  }
+  return prefix+"서비스·키·모델과 요청 설정을 확인하세요.";
+}
 String readProviderResponse(int provider,int status,String body)throws Exception{
   if(status==401||status==403)throw new Exception("선택한 AI 서비스의 키와 접근 권한을 확인하세요.");
   if(status==429)throw new Exception("AI 요청 한도 또는 잔액을 확인하고 잠시 후 다시 시도하세요.");
-  if(status<200||status>=300)throw new Exception("AI 연결 오류 (HTTP "+status+"). 서비스·키·모델 설정을 확인하세요.");
+  if(status<200||status>=300)throw new Exception(providerHTTPError(provider,status,body));
   // 서버 오류 본문은 자격 증명 등을 포함할 수 있어 화면이나 로그로 전달하지 않는다.
   try{
     if(provider==AI_CLAUDE)return readFilterAIResponse(status,body);

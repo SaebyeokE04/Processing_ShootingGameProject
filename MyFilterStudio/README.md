@@ -210,6 +210,16 @@ OpenCV 설치가 안 되면 [공식 배포](https://github.com/atduskgreg/opencv
 
 요청을 시작할 때 서비스와 모델을 함께 고정하고, 키가 같은 서비스에 등록된 것인지 확인합니다. 서비스 변경 중인 이전 응답은 적용하지 않습니다. 인증 키는 해당 서비스의 헤더에만 넣고 리다이렉트는 따라가지 않습니다. OpenAI에는 `store:false`를 지정하지만 이는 제공자의 모든 보관 정책이나 로그 삭제까지 보장하는 의미가 아닙니다. 앱이 키를 파일로 보관하지 않는 것과 외부 API 제공자의 데이터 정책은 별개입니다.
 
+### GPT에서 HTTP 400이 표시될 때
+
+2026-12-11 수정본은 OpenAI JSON 모드의 실제 `input`에도 `Return exactly one JSON object...` 지시를 붙입니다. 이전 버전은 별도 `instructions`에만 JSON을 적어 한국어 목표/통계 요청에서 400 입력 검사를 통과하지 못할 수 있었습니다. 모델·키 보관 방식은 바꾸지 않았습니다.
+
+1. 실행 중인 스케치를 중지하고 수정된 `MyFilterStudio.pde`를 다시 실행합니다.
+2. **AI 생성 → GPT 선택 → 키 등록**을 거쳐 **한 번 생성**을 누릅니다. 키 등록 자체는 서버 인증 검사가 아닙니다.
+3. 오류가 계속되면 화면의 오류 종류를 확인하세요. JSON 입력 지시, 모델 ID/접근 권한, 지원하지 않는 요청 옵션, 입력 길이 오류를 구분합니다. 알 수 없는 오류는 안전한 일반 안내로 표시하며 서버 오류 원문과 키를 기록하지 않습니다. 문의할 때는 키를 제외한 안내 문구만 전달하세요.
+
+로컬 서버에서 이전 요청의 400과 수정 요청의 정상 응답을 재현했고 외부 유료 API는 호출하지 않았습니다. 공식 규격은 [OpenAI JSON 모드 안내](https://developers.openai.com/api/docs/guides/structured-outputs#json-mode), 입력 지침만으로 충분하지 않은 오류 사례는 [OpenAI 개발자 커뮤니티](https://community.openai.com/t/instructions-not-considered-input-for-the-purpose-of-requiring-the-word-json/1275608)를 참고하세요.
+
 생성 레시피는 실행 중 사진별 설정으로 유지되며 별도 프리셋 파일로 저장하지 않습니다. 앱 종료 후에도 결과를 보려면 이미지/GIF/PDF로 저장하세요.
 
 ## 화면과 성능
