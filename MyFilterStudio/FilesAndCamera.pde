@@ -11,7 +11,7 @@ void handleFiles(){
       PImage img=loadImage(f.getAbsolutePath());
       if(img==null||img.width<=0||img.height<=0)throw new Exception("이미지를 읽을 수 없습니다.");
       photos.add(new Photo(img,f.getName()));selected=photos.size()-1;listOffset=max(0,selected-4);
-      stopCamera();cropping=draggingCrop=false;changed();message="추가됨: "+f.getName()+" ("+img.width+" × "+img.height+")";
+      stopCamera();uiMode=0;cropping=draggingCrop=false;changed();message="추가됨: "+f.getName()+" ("+img.width+" × "+img.height+")";
     }catch(Exception ex){message="불러오기 실패: "+ex.getMessage();}
     catch(OutOfMemoryError ex){message="메모리가 부족합니다. 사진 크기나 개수를 줄여 주세요.";}
   }
@@ -31,20 +31,17 @@ void handleFiles(){
     if(f==null){pendingSave=null;message="저장을 취소했습니다.";return;}
     try {
       String path=f.getAbsolutePath(), low=path.toLowerCase(java.util.Locale.ROOT);
-      String ext=saveJpg?"jpg":"png";
-      if(!low.endsWith("."+ext) && !(saveJpg&&low.endsWith(".jpeg"))) {
-        // 다른 확장자를 입력해도 실제 인코딩과 확장자가 다르지 않게 교체한다.
-        if(low.endsWith(".png")||low.endsWith(".jpg")||low.endsWith(".jpeg"))path=path.substring(0,path.lastIndexOf('.'));
-        path+="."+ext;
-      }
+      String ext=pendingSavePdf?"pdf":saveJpg?"jpg":"png";
+      path=resultSavePath(path,ext);
       File target=new File(path);
       // 확장자 보정 후 생긴 경로도 덮어쓰기 확인에 포함한다.
       if(target.exists()){
         int answer=javax.swing.JOptionPane.showConfirmDialog(null,"기존 파일을 덮어쓸까요?\n"+path,"저장 확인",javax.swing.JOptionPane.YES_NO_OPTION);
         if(answer!=javax.swing.JOptionPane.YES_OPTION){message="덮어쓰기를 취소했습니다.";pendingSave=null;return;}
       }
-      writeResult(pendingSave,target,saveJpg);message="저장 완료: "+path;
+      if(pendingSavePdf)writePdfResult(pendingSave,target);else writeResult(pendingSave,target,saveJpg);message="저장 완료: "+path;
     }catch(Exception ex){message="저장 실패: "+ex.getMessage();}
+    catch(OutOfMemoryError ex){message="저장 메모리가 부족합니다. 다른 앱을 닫고 다시 시도하세요.";}
     finally{pendingSave=null;}
   }
   if(captionDone){
@@ -97,7 +94,7 @@ void beginSave(boolean jpg){
   try{
     // 대화상자를 열기 전에 결과를 확정해서 사진/설정 변경에 영향받지 않는다.
     pendingSave=collageMode>0?makeCollage(true):renderImage(photos.get(selected).original,currentEdit(),0,false);
-    saveJpg=jpg;dialogOpen=true;
+    pendingSavePdf=false;saveJpg=jpg;dialogOpen=true;
     selectOutput("결과 이미지 저장 위치", "saveChosen",new File(sketchPath("studio_result."+(jpg?"jpg":"png"))));
   }catch(Exception ex){dialogOpen=false;message="저장 준비 실패: "+ex.getMessage();}
   catch(OutOfMemoryError ex){dialogOpen=false;pendingSave=null;message="저장 메모리가 부족합니다. 다른 앱을 닫거나 사진 크기를 줄여 주세요.";}
@@ -116,6 +113,7 @@ void writeResult(PImage img,File target,boolean jpg) throws Exception {
   }finally{if(tmp.exists())tmp.delete();}
 }
 void startCamera(){
+  finishUISlider();uiMode=1;
   beginCameraTask(false);
 }
 void beginCameraTask(boolean listOnly){
@@ -149,6 +147,8 @@ void pollCamera(){
   }
 }
 void stopCamera(){
+  if(agentEnabled && agentWasLive)stopGeneratedAgent("카메라 종료로 중지했습니다.");
+  resetCameraFaces();
   cancelBooth(null);
   cancelCountdown(false);
   if(live)freezeVideoClip();
@@ -203,58 +203,7 @@ class CameraTask implements Runnable {
     }
   }
 }
-void exit(){stopCamera();stopStudioSound();super.exit();}
-
-void loadPresets() {
-  for (int i = 0; i < presets.length; i++) presets[i] = null;
-  File f = new File(sketchPath("presets.json"));
-  if (!f.exists()) return;
-  try {
-    JSONArray arr = loadJSONArray(f.getAbsolutePath());
-    if (arr == null) return;
-    for (int i = 0; i < min(arr.size(), presets.length); i++) {
-      if (arr.isNull(i)) continue;
-      JSONObject obj = arr.getJSONObject(i);
-      if (obj == null) continue;
-      Edit e = new Edit();
-      e.filter = constrain(obj.getInt("filter", 0), 0, filterNames.length - 1);
-      e.brightness = constrain(obj.getFloat("brightness", 0), -100, 100);
-      e.contrast = constrain(obj.getFloat("contrast", 1), 0.2f, 2.5f);
-      e.saturation = constrain(obj.getFloat("saturation", 1), 0, 2);
-      e.strength = constrain(obj.getFloat("strength", 1), 0, 1);
-      e.pixel = constrain(obj.getFloat("pixel", 1.5f), 0.3f, 5);
-      String lbl = obj.getString("label", filterNames[e.filter]);
-      presets[i] = new Preset(lbl, e);
-    }
-  } catch (Exception ex) {
-    println("[프리셋 로드 실패] " + ex);
-  }
-}
-
-void savePresetsToDisk() {
-  try {
-    JSONArray arr = new JSONArray();
-    for (int i = 0; i < presets.length; i++) {
-      if (presets[i] == null) {
-        arr.setJSONObject(i, null);
-      } else {
-        Edit e = presets[i].edit;
-        JSONObject obj = new JSONObject();
-        obj.setString("label", presets[i].label);
-        obj.setInt("filter", e.filter);
-        obj.setFloat("brightness", e.brightness);
-        obj.setFloat("contrast", e.contrast);
-        obj.setFloat("saturation", e.saturation);
-        obj.setFloat("strength", e.strength);
-        obj.setFloat("pixel", e.pixel);
-        arr.setJSONObject(i, obj);
-      }
-    }
-    saveJSONArray(arr, sketchPath("presets.json"));
-  } catch (Exception ex) {
-    message = "프리셋 파일 저장 실패: " + ex.getMessage();
-  }
-}
+void exit(){stopGeneratedAgent("종료");clearStudioApiKey();stopCamera();stopStudioSound();stopFaceTracking();super.exit();}
 
 boolean hasSupportedImageExt(String name) {
   if (name == null) return false;
@@ -326,6 +275,7 @@ void processDroppedBatch(ArrayList<File> rawBatch) {
   if (added > 0) {
     cancelBooth(null);
     stopCamera();
+    uiMode=0;
     selected = photos.size() - 1;
     listOffset = max(0, selected - 4);
     cropping = draggingCrop = compare = draggingSplit = false;

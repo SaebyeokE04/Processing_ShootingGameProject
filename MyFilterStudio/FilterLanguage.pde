@@ -3,6 +3,9 @@ String localFilterJSON(String prompt,Edit before) throws Exception{
   if(text.matches(".*(말고|않|아니|제외|빼고).*"))throw new Exception("오프라인에서는 부정 표현 대신 원하는 효과를 직접 써 주세요. 예: 세피아로 조금 밝게");
   Edit e=before.copy();boolean recognized=false;
   java.util.LinkedHashSet<Integer> styles=new java.util.LinkedHashSet<Integer>();
+  for(int i=9;i<GENERATED_FILTER;i++)if(text.contains(filterNames[i].toLowerCase(java.util.Locale.ROOT)))styles.add(i);
+  boolean namedNew=!styles.isEmpty();
+  if(!namedNew){
   if(hasAny(text,"원본","필터없","필터빼","초기화"))styles.add(0);
   if(hasAny(text,"흑백","모노크롬","모노톤","blackandwhite"))styles.add(1);
   if(hasAny(text,"세피아","갈색톤","sepia"))styles.add(2);
@@ -12,6 +15,7 @@ String localFilterJSON(String prompt,Edit before) throws Exception{
   if(hasAny(text,"색수차","rgbshift","chromatic"))styles.add(6);
   if(hasAny(text,"하프톤","망점","halftone"))styles.add(7);
   if(hasAny(text,"듀오톤","duotone"))styles.add(8);
+  }
   if(styles.size()>1)throw new Exception("한 번에 필터 한 가지를 선택해 주세요. 밝기·대비·채도·강도는 함께 쓸 수 있습니다.");
   if(!styles.isEmpty()){
     recognized=true;e.filter=styles.iterator().next();e.strength=1;
@@ -52,7 +56,7 @@ Float filterNumber(String prompt,String key,boolean strength) throws Exception{
   return last;
 }
 JSONObject filterEditJSON(Edit e){
-  String[] codes={"original","grayscale","sepia","film","pixel","cartoon","chromatic","halftone","duotone"};
+  String[] codes=filterCodes;
   JSONObject json=new JSONObject();json.setString("filter",codes[e.filter]);
   json.setFloat("brightness",e.brightness);json.setFloat("contrast",e.contrast);json.setFloat("saturation",e.saturation);
   json.setFloat("strength",e.strength);json.setFloat("pixel",e.pixel);return json;
@@ -66,9 +70,10 @@ FilterSuggestion decodeFilterSuggestion(String reply,Edit before) throws Excepti
   Edit e=before.copy();boolean any=false;
   if(json.hasKey("filter")){
     String code=json.getString("filter").trim().toLowerCase(java.util.Locale.ROOT);
-    String[] codes={"original","grayscale","sepia","film","pixel","cartoon","chromatic","halftone","duotone"};int index=-1;
+    String[] codes=filterCodes;int index=-1;
     for(int i=0;i<codes.length;i++)if(code.equals(codes[i]) || code.equals(filterNames[i]))index=i;
-    if(index<0)throw new Exception("지원하지 않는 필터 이름입니다.");e.filter=index;any=true;
+    if(index<0)throw new Exception("지원하지 않는 필터 이름입니다.");
+    if(index==GENERATED_FILTER && before.generatedRecipe==null)throw new Exception("AI 생성 탭에서 새 필터를 먼저 만들어 주세요.");e.filter=index;any=true;
   }
   if(json.hasKey("brightness")){e.brightness=validatedFilterValue(json,"brightness",-100,100);any=true;}
   if(json.hasKey("contrast")){e.contrast=validatedFilterValue(json,"contrast",0.2f,2.5f);any=true;}
@@ -95,24 +100,14 @@ JSONObject filterAIRequest(String prompt,Edit before,String model,String rules){
   JSONArray messages=new JSONArray();messages.append(message);body.setJSONArray("messages",messages);return body;
 }
 String callFilterAI(String prompt,Edit before) throws Exception{
-  String key=validatedFilterAPIKey(System.getenv("ANTHROPIC_API_KEY"));
-  String model=System.getenv("FILTER_STUDIO_MODEL");if(model==null || model.trim().isEmpty())model="claude-haiku-5-5";
+  final int provider=studioProvider;
   File rulesFile=new File(dataPath("filter_assistant_system.txt"));
   if(!rulesFile.isFile())throw new Exception("data/filter_assistant_system.txt가 없습니다.");
-  String rules=Files.readString(rulesFile.toPath(),java.nio.charset.StandardCharsets.UTF_8);
-  JSONObject body=filterAIRequest(prompt,before,model,rules);
-  java.net.http.HttpClient client=java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(8)).build();
-  java.net.http.HttpRequest request=java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://api.anthropic.com/v1/messages"))
-    .timeout(java.time.Duration.ofSeconds(25)).header("x-api-key",key).header("anthropic-version","2023-06-01")
-    .header("content-type","application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(body.toString(),java.nio.charset.StandardCharsets.UTF_8)).build();
-  java.net.http.HttpResponse<String> response;
-  try{response=client.send(request,java.net.http.HttpResponse.BodyHandlers.ofString(java.nio.charset.StandardCharsets.UTF_8));}
-  catch(java.net.http.HttpTimeoutException ex){throw new Exception("AI 연결 시간이 초과되었습니다. 연결 상태를 확인하거나 오프라인 모드를 사용하세요.");}
-  catch(java.io.IOException ex){throw new Exception("AI 서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.");}
-  return readFilterAIResponse(response.statusCode(),response.body());
+  JSONObject body=filterAIRequest(prompt,before,providerModel(provider),Files.readString(rulesFile.toPath(),java.nio.charset.StandardCharsets.UTF_8));
+  body.setInt("_provider",provider);return callStudioAI(body);
 }
 String validatedFilterAPIKey(String raw) throws Exception{
-  if(raw==null || raw.trim().isEmpty())throw new Exception("ANTHROPIC_API_KEY가 없습니다. 설정 후 Processing을 재시작하거나 오프라인 모드를 사용하세요.");
+  if(raw==null || raw.trim().isEmpty())throw new Exception("앱의 AI 생성 탭에서 선택한 서비스의 API 키를 등록하세요.");
   String key=raw.trim();
   for(int i=0;i<key.length();i++)if(key.charAt(i)<=32 || key.charAt(i)>=127)throw new Exception("API 키 형식을 확인하세요. 공백이나 줄바꿈은 허용하지 않습니다.");
   return key;
@@ -122,7 +117,7 @@ String readFilterAIResponse(int status,String body) throws Exception{
   if(status==429)throw new Exception("AI 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.");
   if(status<200 || status>=300)throw new Exception("AI 연결 오류 (HTTP "+status+"). 모델 설정과 연결 상태를 확인하세요.");
   JSONObject json;
-  try{json=JSONObject.parse(body);}catch(Exception ex){throw new Exception("AI 응답 형식을 읽을 수 없습니다.");}
+  try{json=new JSONObject(new java.io.StringReader(body));}catch(Exception ex){throw new Exception("AI 응답 형식을 읽을 수 없습니다.");}
   if(json==null || !json.hasKey("content"))throw new Exception("AI 응답에 텍스트가 없습니다.");
   if(json.getString("stop_reason","").equals("max_tokens"))throw new Exception("AI 응답이 길이 제한으로 잘렸습니다. 문장을 짧게 바꿔 주세요.");
   JSONArray content=json.getJSONArray("content");StringBuilder text=new StringBuilder();

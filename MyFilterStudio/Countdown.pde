@@ -24,12 +24,15 @@ void takePhotoNow(){
   VideoClip shotClip=recordVideo?rollingVideoClip():null;
   if(shotClip!=null)latestVideoClip=shotClip;
   Photo p=new Photo(rawFrame.get(),"촬영 "+(photos.size()+1));p.edit=cameraEdit.copy();
+  p.captured=true;p.captureClip=shotClip;
   photos.add(p);selected=photos.size()-1;listOffset=max(0,selected-4);
-  stopCamera();changed();reviewPhotoIndex=selected;reviewClip=shotClip;openCaptureReview();
+  stopCamera();uiMode=0;changed();reviewPhotoIndex=selected;reviewClip=shotClip;openCaptureReview();
+  if(p.edit.sticker>0)queueFaceJob(new FaceJob(p.original,p,p.edit));
 }
 void drawCountdown(){
   // delay() 없이 시간을 비교하므로 카운트다운 동안에도 draw와 GIF 기록이 계속 실행된다.
-  noStroke();fill(0,175);ellipse(551,420,156,156);
-  fill(236,255,249);textAlign(CENTER,CENTER);textSize(84);text(countdownNumber,551,413);
-  textSize(14);text("포즈를 잡아 주세요",551,475);textAlign(LEFT,BASELINE);
+  float px=imageX+imageW/2,py=imageY+imageH/2;
+  noStroke();fill(0,175);ellipse(px,py,156,156);
+  fill(236,255,249);textAlign(CENTER,CENTER);textSize(84);text(countdownNumber,px,py-7);
+  textSize(14);text("포즈를 잡아 주세요",px,py+55);textAlign(LEFT,BASELINE);
 }

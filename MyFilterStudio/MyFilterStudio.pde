@@ -1,4 +1,6 @@
 import processing.video.*;
+import processing.pdf.*;
+import gab.opencv.*;
 import ddf.minim.*;
 import java.io.File;
 import java.awt.Component;
@@ -18,7 +20,13 @@ import java.nio.file.StandardCopyOption;
 // 나만의 필터 스튜디오 — Processing 4 / Java mode
 ArrayList<Photo> photos = new ArrayList<Photo>();
 ArrayList<Integer> picks = new ArrayList<Integer>();
-String[] filterNames = {"원본", "흑백", "세피아", "필름", "픽셀아트", "만화풍", "색수차", "하프톤", "듀오톤"};
+String[] filterNames = {"원본", "흑백", "세피아", "필름", "픽셀아트", "만화풍", "색수차", "하프톤", "듀오톤",
+  "쿨톤", "웜톤", "파스텔", "빈티지", "틸앤오렌지", "하이콘트라스트", "네거티브", "포스터라이즈", "엠보스", "AI 생성"};
+String[] filterCodes = {"original","grayscale","sepia","film","pixel","cartoon","chromatic","halftone","duotone",
+  "cool","warm","pastel","vintage","tealorange","highcontrast","negative","posterize","emboss","generated"};
+String[] filterDescriptions = {"원본의 색감을 유지합니다.","밝기 성분만 남긴 흑백 사진","갈색 계열의 클래식한 사진","따뜻한 색감 · 입자 · 비네팅",
+  "블록 단위 색상과 6단계 양자화","색상 단순화와 Sobel 윤곽선","RGB 채널이 어긋나는 렌즈 효과","45도 망점으로 만든 인쇄 효과","인디고 · 코랄 · 골드의 밝기 매핑",
+  "푸른 그림자와 시원한 색감","붉은 빛과 황금빛의 따뜻한 톤","밝고 부드러운 저채도 파스텔","바랜 검정과 옅은 갈색의 추억","청록 그림자와 주황 하이라이트","S자 곡선으로 명암을 선명하게","RGB를 뒤집은 컬러 네거티브","채널별 4단계의 포스터 색상","대각선 밝기 차이로 만든 양각","AI 생성 탭에서 새 색상 레시피를 만드세요"};
 int selected = -1, listOffset = 0, collageMode = 0, bgIndex = 0;
 boolean collageStrip = false, collageStamp = true, collageCover = false, collageFilm = false;
 int collageDateMode = 0, captionPresetIdx = 0;
@@ -38,7 +46,10 @@ boolean draggingSplit = false;
 PImage compareBefore;
 boolean dirty = true, dialogOpen = false;
 boolean boothActive = false;
-int boothCount = 0, boothDelayMs = 3000, boothBeepNumber = 3, flashUntilMs = 0;
+final int boothDelayMs=10000;
+int boothCount = 0, boothBeepNumber = -1, flashUntilMs = 0;
+boolean boothCaptureRequested=false,boothSpaceHeld=false;
+long boothLastShotMs=-100000;
 long boothNextShotMs = 0;
 ArrayList<Integer> boothPicks = new ArrayList<Integer>();
 String uiFontName = "SansSerif";
@@ -56,8 +67,6 @@ Edit sliderBefore = null, lastSliderPreEdit = null;
 String lastSliderClickId = "";
 int lastSliderClickMs = -1000, lastSliderPreUndoSize = 0;
 float lastSliderClickX = 0, lastSliderClickY = 0;
-Preset[] presets = new Preset[3];
-int nextPresetSlot = 0;
 volatile File inputChoice, outputChoice;
 volatile boolean inputDone = false, outputDone = false;
 volatile String pendingTitle = "MY FILTER STUDIO", pendingSub = "";
@@ -72,7 +81,7 @@ ArrayList<Slider> sliders = new ArrayList<Slider>();
 Slider activeSlider;
 float imageX, imageY, imageW, imageH;
 
-void settings() { size(1100, 825); pixelDensity(1); }
+void settings() { size(1152, 720); pixelDensity(1); }
 void setup() {
   surface.setTitle("나만의 필터 스튜디오 | My Filter Studio");
   surface.setResizable(true);
@@ -82,7 +91,6 @@ void setup() {
   outer: for (String candidate : preferred) for (String f : fonts) if (f.equals(candidate)) { fontName = f; break outer; }
   uiFontName = fontName;
   textFont(createFont(fontName, 14, true));
-  loadPresets();
   setupDropTarget();
   frameRate(30);
   startStudioSound();
@@ -91,6 +99,9 @@ void setup() {
 void draw() {
   handleFiles();
   pollCamera();
+  pollExposureChoice();
+  pollFaceTracking();
+  pollGeneratedAgent();
   if (dirty) refreshPreview();
   updateVideoRecording();
   updateCountdown();
@@ -98,83 +109,8 @@ void draw() {
   pollStudioSound();
   pollVideoExport();
   pollTextFilter();
-  background(13, 16, 23);
-  uiScale = min(width/1200.0f, height/900.0f);
-  ox = (width-1200*uiScale)/2; oy = (height-900*uiScale)/2;
-  mx = (mouseX-ox)/uiScale; my = (mouseY-oy)/uiScale;
-  pushMatrix(); translate(ox, oy); scale(uiScale);
-  buttons.clear(); sliders.clear();
-  noStroke(); fill(23, 28, 39); rect(0, 0, 1200, 90);
-  fill(239); textSize(22); text("나만의 필터 스튜디오", 22, 31);
-  fill(141, 155, 177); textSize(12); text("MY FILTER STUDIO  /  JAVA EDITION", 23, 55);
-  button("import", "사진 불러오기", 330, 21, 126, 38, false, !dialogOpen && !boothActive);
-  button("camera", live?(rawFrame==null?"연결 취소":"웹캠 끄기"):"웹캠 켜기", 466, 21, 116, 38, live, !dialogOpen);
-  button("capture", countingDown?"촬영 취소":"촬영", 592, 21, 76, 38, countingDown, live && rawFrame!=null && !boothActive && !dialogOpen);
-  drawMainSoundControls();
-  button("booth", boothActive ? "4컷 취소" : "4컷 자동촬영", 678, 21, 122, 38, boothActive, live && rawFrame!=null && !dialogOpen && !countingDown);
-  button("undo", "실행취소", 810, 21, 64, 38, false, editable() && collageMode==0 && !boothActive && !countingDown && currentUndo().size()>0);
-  button("redo", "다시실행", 880, 21, 64, 38, false, editable() && collageMode==0 && !boothActive && !countingDown && currentRedo().size()>0);
-  button("savepng", "PNG 저장", 954, 21, 106, 38, false, preview!=null && !live && !dialogOpen);
-  button("savejpg", "JPG 저장", 1070, 21, 106, 38, false, preview!=null && !live && !dialogOpen);
-  fill(20, 24, 34); rect(14, 96, 190, 720, 12); rect(900, 96, 286, 720, 12);
-  fill(218); textSize(15); text("사진 보관함  "+photos.size(), 28, 122);
-  fill(145, 157, 177); textSize(11); text("왼쪽 작은 칸: 네 컷 선택 (최대 4)", 26, 144);
-  drawPhotoList();
-  button("prev", "▲", 26, 772, 78, 28, false, listOffset>0);
-  button("next", "▼", 112, 772, 78, 28, false, listOffset+5<photos.size());
-  fill(155, 169, 189); textSize(13);
-  String title = live ? "LIVE  ·  "+(rawFrame==null?"카메라 연결 중":"실시간 미리보기") : collageMode>0?"네 컷 합성 미리보기" : selected>=0?photos.get(selected).name:"PHOTO PREVIEW";
-  if(title.length()>44)title=title.substring(0,42)+"…";
-  text(title, 224, 120);
-  button("help", showHelp ? "단축키 닫기" : "단축키 (?)", 786, 102, 96, 26, showHelp, true);
-  fill(10, 13, 19); rect(220, 138, 662, 570, 10);
-  PImage shown = preview;
-  imageW=imageH=0;
-  if (shown!=null) {
-    float s = min(638.0f/shown.width, 546.0f/shown.height);
-    imageW=shown.width*s; imageH=shown.height*s;
-    imageX=551-imageW/2; imageY=423-imageH/2;
-    image(shown, imageX, imageY, imageW, imageH);
-    if (compare && !live && collageMode==0 && selected>=0 && compareBefore!=null) drawSplitCompare();
-    if (draggingCrop) drawCropBox();
-    drawBoothOverlay();
-    if(countingDown)drawCountdown();
-  } else { fill(126, 140, 164); textAlign(CENTER); textSize(18); text("사진 불러오기 또는 웹캠 켜기", 551, 407); textSize(12); text("JPG / PNG · 탐색기에서 파일이나 폴더를 이 창으로 드래그 앤 드롭해도 추가됩니다", 551, 435); textAlign(LEFT); }
-  if (collageMode > 0) {
-    button("back", "← 편집으로", 220, 718, 98, 32, false, true);
-    button("layout", collageStrip ? "1×4 세로" : "2×2 격자", 326, 718, 114, 32, collageStrip, true);
-    button("cellfit", collageCover ? "셀: 꽉 채우기" : "셀: 비율 맞춤", 448, 718, 134, 32, collageCover, true);
-    button("filmframe", collageFilm ? "프레임: 필름" : "프레임: 기본", 590, 718, 134, 32, collageFilm, true);
-    button("stamp", collageStamp ? "하단 스탬프: 켜짐" : "하단 스탬프: 꺼짐", 732, 718, 150, 32, collageStamp, true);
-    button("caption", "문구 입력…", 220, 756, 140, 30, !isDefaultCaption(), collageStamp && !dialogOpen);
-    button("captionpreset", "문구 프리셋 전환", 368, 756, 144, 30, false, collageStamp);
-    button("captionreset", "문구 초기화", 520, 756, 112, 30, false, collageStamp && !isDefaultCaption());
-    button("datefmt", "날짜: " + dateModeLabel(), 640, 756, 242, 30, collageDateMode != 3, collageStamp);
-    fill(142, 159, 180); textSize(12);
-    text(collageStamp ? "스탬프 미리보기: " + currentStampSummary() : "하단 스탬프가 꺼져 있습니다. 켜면 커스텀 문구와 날짜 형식을 설정할 수 있습니다.", 224, 807);
-  } else {
-    button("compare", compare?"분할 비교 끄기":"원본 분할비교", 224, 724, 110, 34, compare, selected>=0 && !live && !cropping);
-    button("savepreset", "★ 프리셋 저장", 344, 724, 108, 34, false, editable() && !cropping);
-    for (int p = 0; p < presets.length; p++) {
-      String pLbl = presets[p] == null ? "프리셋 " + (p + 1) + " (빈칸)" : (p + 1) + ": " + presets[p].label;
-      button("preset" + p, pLbl, 460 + p * 102, 724, 96, 34, false, editable() && !cropping && presets[p] != null);
-    }
-    button("clearpreset", "프리셋 비우기", 768, 724, 108, 34, false, hasAnyPreset() && !cropping);
-    fill(142, 159, 180); textSize(12);
-    button("back", "촬영 미리보기",224,766,118,30,false,selected>=0 && selected==reviewPhotoIndex && !live);
-    button("recordvideo",recordVideo?"영상 기록 ON":"영상 기록 OFF",352,766,124,30,recordVideo,!videoBusy && !countingDown && !boothActive);
-    button("exportvideo",videoBusy?"GIF 저장 중…":"GIF 저장",486,766,118,30,false,!videoBusy && !dialogOpen && !countingDown && !boothActive && videoReady());
-    button("videospeed","배속: "+videoSpeed+"배",614,766,118,30,false,!videoBusy);
-    fill(104,211,184);textSize(11);text(cropping?"미리보기에서 드래그한 뒤 오른쪽 자르기 적용을 누르세요.":compare?"세로 구분선을 좌우로 드래그해 원본과 비교하세요.":videoStatus(),224,814);
-  }
-  drawTools();
-  fill(23, 28, 39); rect(14, 830, 1172, 54, 10);
-  fill(190, 216, 222); textSize(13); text(message, 28, 851, 1142, 30);
-  if (showHelp) drawHelpOverlay();
-  if (dragHover) drawDragOverlay();
-  if(captureReview)drawCaptureReview();
-  if(textFilterOpen)drawTextFilter();
-  popMatrix();
+  background(15, 20, 31);
+  drawStudioUI();
 }
 
 Edit currentEdit() { return live ? cameraEdit : selected>=0 ? photos.get(selected).edit : cameraEdit; }
@@ -192,7 +128,7 @@ void refreshPreview() {
       preview = renderImage(photos.get(selected).original, e, 1000, cropping);
       if (compare && !cropping) {
         Edit neutral = e.copy();
-        neutral.filter = 0; neutral.brightness = 0; neutral.contrast = 1; neutral.saturation = 1; neutral.strength = 1; neutral.dateStamp = false;
+        neutral.filter = 0; neutral.brightness = 0; neutral.contrast = 1; neutral.saturation = 1; neutral.strength = 1; neutral.dateStamp = false;neutral.sticker=0;neutral.exposureImage=null;
         compareBefore = renderImage(photos.get(selected).original, neutral, 1000, false);
       } else {
         compareBefore = null;
@@ -201,69 +137,17 @@ void refreshPreview() {
   } catch (Exception ex) { message="미리보기 실패: "+ex.getMessage(); }
 }
 
-void drawPhotoList() {
-  for (int row=0; row<5; row++) {
-    int i=listOffset+row; if(i>=photos.size()) break;
-    Photo p=photos.get(i); float y=158+row*120;
-    fill(i==selected && !live?color(43, 78, 87):color(31, 37, 50)); rect(24,y,170,112,8);
-    PImage th=p.liveThumb();
-    float s=min(124.0f/th.width,76.0f/th.height);
-    image(th,110-th.width*s/2,y+7,th.width*s,th.height*s);
-    fill(picks.contains(i)?color(72,205,178):color(68,77,94)); rect(29,y+10,20,20,4);
-    if(picks.contains(i)) { fill(12,30,34); textSize(12); text(""+(picks.indexOf(i)+1),35,y+25); }
-    boolean delHover = !boothActive && mx>=168 && mx<=188 && my>=y+10 && my<=y+30;
-    fill(delHover ? color(210,72,82) : color(58,66,82)); rect(168,y+10,20,20,4);
-    fill(delHover ? color(255) : color(195,205,220)); textSize(12); textAlign(CENTER,CENTER); text("×",178,y+19); textAlign(LEFT,BASELINE);
-    boolean edited = !p.edit.isUnmodified();
-    fill(219); textSize(11);
-    String n=p.name;
-    int maxLen = edited ? 14 : 21;
-    if(n.length()>maxLen) n=n.substring(0,maxLen-2)+"…";
-    text(n,31,y+101);
-    if(edited) {
-      String tag = p.edit.filter > 0 ? filterNames[p.edit.filter] : "보정";
-      fill(96, 224, 196); textSize(10); textAlign(RIGHT, BASELINE);
-      text(tag, 187, y+101);
-      textAlign(LEFT, BASELINE);
-    }
-  }
-}
-
-void drawTools() {
-  Edit e=currentEdit(); boolean ok=editable() && collageMode==0 && !countingDown && !boothActive;
-  fill(224); textSize(15); text("필터 & 편집", 918, 124);
-  button("textfilter","문장으로 설정",1044,105,126,27,false,ok && !cropping && !dialogOpen && !captureReview);
-  for(int i=0;i<filterNames.length;i++) button("f"+i,filterNames[i],918+(i%3)*86,138+(i/3)*36,80,30,e.filter==i,ok);
-  slider("brightness","밝기",e.brightness,-100,100,265,ok);
-  slider("contrast","대비",e.contrast,0.2f,2.5f,318,ok);
-  slider("saturation","채도",e.saturation,0,2,371,ok);
-  slider("strength","필터 강도",e.strength,0,1,424,ok);
-  slider("pixel",e.filter==7?"망점 크기 (% 폭)":"픽셀 크기 (% 폭)",e.pixel,0.3f,5,477,ok && (e.filter==4 || e.filter==7));
-  button("flip","좌우 반전",918,526,122,30,e.flip,ok && !cropping);
-  button("rotate","90° 회전",1048,526,122,30,false,ok && !cropping);
-  button("crop","자르기 영역",918,564,122,30,cropping,ok && !live);
-  button("ratio",ratioNames[ratioIndex],1048,564,122,30,false,cropping);
-  button("applycrop","자르기 적용",918,602,122,30,false,cropping && draggingCrop);
-  button("cancelcrop","취소",1048,602,122,30,false,cropping);
-  button("photostamp",e.dateStamp?"필름날짜: 켜짐":"필름날짜: 꺼짐",918,640,122,30,e.dateStamp,ok && !cropping);
-  button("reset","사진 초기화",1048,640,122,30,false,ok);
-  fill(177); textSize(12); text("네 컷 · 선택 "+picks.size()+" / 4",918,696);
-  button("collage1","한 장 × 4필터",918,706,122,30,collageMode==1,selected>=0 && !live);
-  button("collage4","선택한 네 장",1048,706,122,30,collageMode==2,picks.size()==4 && !live);
-  button("margin","여백: "+(int)margin,918,744,122,28,false,collageMode>0);
-  button("paper",collageFilm?"필름톤 변경":"배경색 변경",1048,744,122,28,false,collageMode>0);
-  button("device","카메라 선택 "+(devices.length==0?"(검색 전)":(deviceIndex+1)+"/"+devices.length),918,780,252,26,false,!live);
-}
-
 void mousePressed() { mousePressed(null); }
 void mousePressed(processing.event.MouseEvent event) {
+  mx=(mouseX-ox)/uiScale;my=(mouseY-oy)/uiScale;
   if (showHelp) {
     for (Button b : buttons) if (b.id.equals("help") && b.hit(mx, my)) { showHelp = false; return; }
     showHelp = false;
     return;
   }
   for(Button b:buttons) if(b.enabled && b.hit(mx,my)) { action(b.id); return; }
-  if(captureReview || textFilterOpen || dialogOpen || countingDown || boothActive)return;
+  if(dialogOpen)return;
+  if(pressKnob())return;
   for(Slider s:sliders) if(s.enabled && s.hitDouble(mx,my)) {
     int now = millis();
     boolean isDbl = (event != null && event.getCount() >= 2 && s.id.equals(lastSliderClickId))
@@ -294,15 +178,7 @@ void mousePressed(processing.event.MouseEvent event) {
       return;
     }
   }
-  if(mx>=24 && mx<194 && my>=158 && my<758) {
-    int row=(int)((my-158)/120), i=listOffset+row;
-    float localY=(my-158)-row*120;
-    if(i<photos.size()) {
-      if(!boothActive && mx>=168 && mx<=188 && localY>=10 && localY<=30) { deletePhoto(i); return; }
-      if(mx<52) { if(picks.contains(i))picks.remove((Integer)i); else if(picks.size()<4)picks.add(i); else message="네 장까지 선택할 수 있습니다."; if(collageMode==2){if(picks.size()!=4)collageMode=0;dirty=true;} }
-      else { cancelBooth(null); stopCamera(); selected=i; compare=draggingSplit=cropping=draggingCrop=false; changed(); }
-    } return;
-  }
+  if(captureReview || textFilterOpen || countingDown || boothActive)return;
   if(compare && !live && collageMode==0 && !cropping && imageW>0 && mx>=imageX && mx<=imageX+imageW && my>=imageY && my<=imageY+imageH) {
     draggingSplit=true;
     splitPos=constrain((mx-imageX)/imageW, 0.02f, 0.98f);
@@ -314,9 +190,11 @@ void mousePressed(processing.event.MouseEvent event) {
   }
 }
 void mouseDragged() {
-  if(captureReview || textFilterOpen)return;
+  if(showHelp || dialogOpen)return;
   mx=(mouseX-ox)/uiScale; my=(mouseY-oy)/uiScale;
-  if(activeSlider!=null) setSlider(activeSlider);
+  if(activeKnob!=null && studioActionAllowed(activeKnob.id))setKnob(activeKnob);
+  else if(activeSlider!=null && studioActionAllowed(activeSlider.id))setSlider(activeSlider);
+  else if(captureReview || textFilterOpen || countingDown || boothActive)return;
   else if(draggingSplit && imageW>0) {
     splitPos=constrain((mx-imageX)/imageW, 0.02f, 0.98f);
   }
@@ -331,15 +209,9 @@ void mouseDragged() {
     }
   }
 }
-void mouseReleased() {
-  if(captureReview || textFilterOpen){activeSlider=null;sliderBefore=null;return;}
-  if (activeSlider != null && sliderBefore != null) {
-    if (!sliderBefore.sameAs(currentEdit())) pushUndoSnapshot(sliderBefore);
-    sliderBefore = null;
-  }
-  activeSlider=null;
-  draggingSplit=false;
-}
+void mouseReleased() {releaseControlGesture();draggingSplit=false;}
+void keyReleased(){boothSpaceHeld=false;}
+void keyReleased(processing.event.KeyEvent event){if(event==null || event.getKey()==' ' || event.getKeyCode()==32)boothSpaceHeld=false;}
 void keyPressed(processing.event.KeyEvent event) {
   if (dialogOpen) return;
   int kc = (event != null) ? event.getKeyCode() : keyCode;
@@ -357,15 +229,18 @@ void keyPressed(processing.event.KeyEvent event) {
     else if (boothActive) { cancelBooth("ESC: 4컷 자동촬영을 취소했습니다."); }
     else if (cropping) { cropping = draggingCrop = false; dirty = true; message = "ESC: 자르기를 취소했습니다."; }
     else if (compare) { compare = draggingSplit = false; dirty = true; message = "ESC: 분할 비교를 종료했습니다."; }
-    else if (collageMode > 0) { changed(); message = "ESC: 사진 편집 화면으로 돌아왔습니다."; }
+    else if (uiMode==2) { setUIMode(0); message = "ESC: 사진 편집 화면으로 돌아왔습니다."; }
     else if (live) { stopCamera(); changed(); message = "ESC: 웹캠을 종료했습니다."; }
     return;
   }
+  if(boothActive && (kc==' ' || ch==' ')){if(!boothSpaceHeld){boothSpaceHeld=true;action("booth_now");}return;}
+  if(countingDown && (kc==' ' || ch==' ')){action("capture");return;}
   if (boothActive || countingDown || captureReview || textFilterOpen) return;
+  if(showHelp){showHelp=false;return;}
 
   if (ctrl && !alt) {
-    if (kc == 'Z' || ch == 26) { if (shift) doRedo(); else doUndo(); return; }
-    if (kc == 'Y' || ch == 25) { doRedo(); return; }
+    if (kc == 'Z' || ch == 26) { if(uiMode!=1 || live){if (shift) doRedo(); else doUndo();} return; }
+    if (kc == 'Y' || ch == 25) { if(uiMode!=1 || live)doRedo(); return; }
     if (kc == 'O' || ch == 15) { action("import"); return; }
     if ((kc == 'S' || ch == 19) && preview != null && !live) { action(shift ? "savejpg" : "savepng"); return; }
     return;
@@ -381,11 +256,14 @@ void keyPressed(processing.event.KeyEvent event) {
     return;
   }
 
-  // 숫자 1~9: 필터 즉시 전환, 0: 사진 초기화
-  if (editable() && collageMode == 0 && kc >= '1' && kc < '1' + filterNames.length && !shift) {
-    int nf = kc - '1';
+  if(uiMode==1 && (kc==' ' || ch==' ')){if(!live)action("camera");else if(rawFrame!=null){action("ui_shutter");if(boothActive)boothSpaceHeld=true;}return;}
+  if(uiMode==1 && !live)return;
+  // 숫자 1~9는 현재 보이는 페이지의 필터를 선택한다. 문자 키와 충돌하지 않는다.
+  if (editable() && collageMode == 0 && kc >= '1' && kc <= '9' && !shift) {
+    int nf = filterPage*9 + kc - '1';
+    if(nf>=filterNames.length)return;
     action("f" + nf);
-    message = "필터 적용: " + filterNames[nf] + " (단축키 " + (nf + 1) + ")";
+    message = "필터 적용: " + filterNames[nf] + " (현재 페이지 단축키 " + (kc-'0') + ")";
     return;
   }
   if (editable() && collageMode == 0 && kc == '0' && !shift) {
@@ -450,6 +328,7 @@ void keyPressed(processing.event.KeyEvent event) {
 
 void selectPhotoByIndex(int idx) {
   if (idx < 0 || idx >= photos.size()) return;
+  finishUISlider();uiMode=0;
   selected = idx;
   if (selected < listOffset) listOffset = selected;
   else if (selected >= listOffset + 5) listOffset = selected - 4;
@@ -476,7 +355,7 @@ void togglePickForPhoto(int idx) {
 }
 void mouseWheel(processing.event.MouseEvent event) {
   if(captureReview || textFilterOpen)return;
-  if(mx<204)listOffset=constrain(listOffset+(int)event.getCount(),0,max(0,photos.size()-5));
+  if((uiMode==0 && my>=736 && my<=858) || (uiMode==2 && mx<260))listOffset=constrain(listOffset+(int)event.getCount(),0,max(0,photos.size()-5));
 }
 
 boolean studioActionAllowed(String id) {
@@ -485,18 +364,22 @@ boolean studioActionAllowed(String id) {
   if(textFilterOpen && !id.startsWith("text_"))return false;
   if(dialogOpen)return false;
   if(countingDown && !(id.equals("capture") || id.equals("camera") || id.startsWith("sound")))return false;
-  if(boothActive && !(id.equals("booth") || id.equals("camera") || id.startsWith("sound")))return false;
+  if(boothActive && !(id.equals("booth") || id.equals("booth_now") || id.equals("camera") || id.startsWith("sound")))return false;
   return true;
 }
 void action(String id) {
   if(!studioActionAllowed(id))return;
-  if(id.equals("textfilter")) { openTextFilter(); return; }
+  if(uiAction(id))return;
+  if(generatedAgentAction(id))return;
+  if(effectAction(id))return;
+  if(id.equals("textfilter")) { if(uiMode==1 && live)openTextFilter(); return; }
   if(id.startsWith("text_")) { textFilterAction(id); return; }
   if(id.startsWith("sound")) { soundAction(id); return; }
   if(id.startsWith("review")) { reviewAction(id); return; }
   if(id.equals("recordvideo")){if(recordVideo)freezeVideoClip();recordVideo=!recordVideo;videoBuffer.clear();lastRecordedSource=null;message=recordVideo?"웹캠의 최근 10초를 기록합니다.":"영상 기록을 껐습니다. 확보된 기록은 GIF로 저장할 수 있습니다.";return;}
   if(id.equals("exportvideo")){beginVideoExport();return;}
-  if(id.equals("videospeed")){videoSpeed=videoSpeed==8?1:videoSpeed*2;if(captureReview && reviewClip!=null)reviewPlayback=new GifPlayback(reviewClip,videoSpeed,videoNow());return;}
+  if(id.equals("videospeed")){message="GIF 재생과 저장은 4배속으로 고정되어 있습니다.";return;}
+  if(id.equals("booth_now")){requestBoothShot();return;}
   if(id.equals("help")) { showHelp = !showHelp; return; }
   if(id.equals("import")) { cancelBooth(null); dialogOpen=true; selectInput("JPG 또는 PNG 사진 선택", "photoChosen"); }
   else if(id.equals("camera")) { if(live){cancelBooth(null);stopCamera();changed();}else startCamera(); }
@@ -505,20 +388,23 @@ void action(String id) {
     if (boothActive) { cancelBooth("4컷 자동촬영을 취소했습니다."); }
     else if (live && rawFrame != null) {
       boothActive = true; boothCount = 0; boothPicks.clear();
-      boothNextShotMs = videoNow() + boothDelayMs;
-      boothBeepNumber=3;playStudioCue("beep");
+      boothCaptureRequested=false;boothSpaceHeld=false;boothLastShotMs=videoNow()-300;
+      beginBoothVideo();
+      boothNextShotMs = boothVideoStarted + boothDelayMs;
+      boothBeepNumber=-1;
       reviewPhotoIndex=-1;reviewClip=null;
-      message = "4컷 자동촬영 시작! 3초마다 4장을 연속 촬영합니다.";
+      message = "네 컷 시작! 각 컷은 10초 뒤 촬영 · 촬영 버튼/Space로 즉시 촬영 · ESC로 취소";
     }
   }
   else if(id.equals("undo")) doUndo();
   else if(id.equals("redo")) doRedo();
-  else if(id.equals("savepreset")) saveCurrentPreset();
-  else if(id.startsWith("preset")) applySavedPreset(id.charAt(6) - '0');
-  else if(id.equals("clearpreset")) clearAllPresets();
+  else if(id.equals("savepreset") || id.equals("clearpreset") || id.startsWith("preset"))return;
   else if(id.startsWith("save")) beginSave(id.equals("savejpg"));
-  else if(id.length()==2 && id.charAt(0)=='f' && id.charAt(1)>='0' && id.charAt(1)<'0'+filterNames.length) {
-    int nf=id.charAt(1)-'0';
+  else if(id.matches("f[0-9]+")) {
+    int nf;try{nf=Integer.parseInt(id.substring(1));}catch(NumberFormatException ex){return;}
+    if(nf<0 || nf>=filterNames.length)return;
+    if(nf==GENERATED_FILTER && currentEdit().generatedRecipe==null){message="AI 생성 탭에서 필터를 먼저 만들어 주세요.";return;}
+    filterPage=nf/9;
     if(currentEdit().filter!=nf){ pushUndoSnapshot(currentEdit()); currentEdit().filter=nf; changed(); }
   }
   else if(id.equals("flip")) { pushUndoSnapshot(currentEdit()); currentEdit().flip=!currentEdit().flip; currentEdit().clearCrop(); changed(); }
@@ -539,7 +425,7 @@ void action(String id) {
     if(compare){ splitPos=0.5f; message="분할 비교 모드: 세로 구분선을 좌우로 드래그해 원본과 비교하세요."; }
     dirty=true;
   }
-  else if(id.equals("crop")) { cropping=!cropping; draggingCrop=false; compare=false;dirty=true; }
+  else if(id.equals("crop")) { inspectorTab=1;cropping=!cropping; draggingCrop=false; compare=false;dirty=true; }
   else if(id.equals("ratio")) {ratioIndex=(ratioIndex+1)%ratios.length;draggingCrop=false;}
   else if(id.equals("cancelcrop")) {cropping=draggingCrop=false;dirty=true;}
   else if(id.equals("applycrop")) {
@@ -550,8 +436,8 @@ void action(String id) {
   }
   else if(id.equals("prev"))listOffset=max(0,listOffset-5);
   else if(id.equals("next"))listOffset=min(max(0,photos.size()-5),listOffset+5);
-  else if(id.equals("back")){if(collageMode>0)changed();else openCaptureReview();}
-  else if(id.equals("collage1") || id.equals("collage4")) {collageMode=id.equals("collage1")?1:2;cropping=draggingCrop=compare=false;dirty=true;}
+  else if(id.equals("back")){if(collageMode>0)setUIMode(0);else openCaptureReview();}
+  else if(id.equals("collage1") || id.equals("collage4")) {uiMode=2;collageMode=id.equals("collage1")?1:2;cropping=draggingCrop=compare=false;dirty=true;}
   else if(id.equals("layout")) {collageStrip=!collageStrip;dirty=true;}
   else if(id.equals("cellfit")) {
     collageCover = !collageCover;
@@ -593,7 +479,7 @@ void action(String id) {
 }
 
 void drawCropBox() {
-  noFill(); stroke(80,236,196); strokeWeight(2);
+  noFill(); stroke(uiAccent()); strokeWeight(2);
   rect(imageX+min(cropAX,cropBX)*imageW,imageY+min(cropAY,cropBY)*imageH,abs(cropBX-cropAX)*imageW,abs(cropBY-cropAY)*imageH);
   noStroke();
 }
@@ -610,7 +496,7 @@ void drawSplitCompare() {
   line(splitX, imageY, splitX, imageY + imageH);
   noStroke();
   float handleY = imageY + imageH / 2.0f;
-  fill(hover ? color(75, 208, 178) : color(20, 26, 38, 220));
+  fill(hover ? uiAccent() : color(20, 26, 38, 220));
   stroke(255, 230); strokeWeight(1.8f);
   ellipse(splitX, handleY, 32, 32);
   noStroke();
@@ -624,7 +510,7 @@ void drawSplitCompare() {
   }
   if (imageW - leftW > 88) {
     fill(12, 16, 24, 185); rect(imageX + imageW - 92, imageY + 10, 82, 24, 6);
-    fill(80, 236, 196); textSize(11); text("AFTER 편집", imageX + imageW - 51, imageY + 22);
+    fill(uiAccent()); textSize(11); text("AFTER 편집", imageX + imageW - 51, imageY + 22);
   }
   textAlign(LEFT, BASELINE);
 }
@@ -632,11 +518,17 @@ void drawSplitCompare() {
 void cancelBooth(String msg) {
   if (!boothActive) return;
   boothActive = false;
+  boothCaptureRequested=false;boothSpaceHeld=false;
+  discardBoothVideo();
   boothCount = 0;
   boothPicks.clear();
   if (msg != null) message = msg;
 }
 
+void requestBoothShot(){
+  // 자동 셔터와 수동 입력이 같은 프레임에 겹쳐도 한 컷만 찍는다.
+  if(boothActive && videoNow()-boothLastShotMs>=250)boothCaptureRequested=true;
+}
 void updateBooth() {
   if (!boothActive) return;
   if (!live || rawFrame == null || (cameraTask!=null && System.nanoTime()-cameraTask.lastActivity>1500000000L)) {
@@ -644,13 +536,18 @@ void updateBooth() {
     return;
   }
   int remaining=max(0,(int)((boothNextShotMs-videoNow()+999)/1000));
-  if(remaining>0 && remaining!=boothBeepNumber){boothBeepNumber=remaining;playStudioCue("beep");}
-  if (videoNow() >= boothNextShotMs) {
+  if(remaining>0 && remaining<=3 && remaining!=boothBeepNumber){boothBeepNumber=remaining;playStudioCue("beep");}
+  if (videoNow() >= boothNextShotMs || boothCaptureRequested) {
+    boothCaptureRequested=false;boothLastShotMs=videoNow();
     playStudioCue("shutter");
-    if(recordVideo)freezeVideoClip();
+    VideoClip shotClip=captureBoothSegment();
+    if(shotClip!=null)latestVideoClip=shotClip;
     Photo p = new Photo(rawFrame.get(), "포토부스 " + (photos.size() + 1));
     p.edit = cameraEdit.copy();
+    p.captured=true;p.captureClip=shotClip;p.captureSession=boothSession;
+    p.captureOrder=boothCount+1;
     photos.add(p);
+    if(p.edit.sticker>0)queueFaceJob(new FaceJob(p.original,p,p.edit));
     int idx = photos.size() - 1;
     boothPicks.add(idx);
     selected = idx;
@@ -658,21 +555,25 @@ void updateBooth() {
     boothCount++;
     flashUntilMs = millis() + 300;
     if (boothCount < 4) {
-      boothNextShotMs = videoNow() + boothDelayMs;
-      boothBeepNumber=3;playStudioCue("beep");
-      message = "포토부스 " + boothCount + " / 4 촬영 완료! 다음 컷을 준비하세요.";
+      boothNextShotMs = boothLastShotMs + boothDelayMs;
+      boothBeepNumber=-1;
+      message = boothCount+" / 4 촬영 완료 · 직전 구간 GIF 4배속 · 다음 컷은 10초 뒤, 버튼/Space로 즉시 촬영";
     } else {
       boothActive = false;
+      CaptureSession completedSession=finishBoothVideo();
       picks.clear();
       picks.addAll(boothPicks);
       boothPicks.clear();
       stopCamera();
+      if(completedSession!=null && completedSession.clip!=null)latestVideoClip=completedSession.clip;
+      uiMode=2;
       collageMode = 2;
       collageStrip = true;
       collageStamp = true;
       cropping = draggingCrop = compare = false;
       dirty = true;
       message = "4컷 자동촬영 완료! 1×4 인생네컷 미리보기를 확인하고 저장하세요.";
+      openCaptureReview();
     }
   }
 }
@@ -687,12 +588,12 @@ void drawBoothOverlay() {
     float cx = imageX + imageW / 2, cy = imageY + imageH / 2;
     // 상단 진행 배지
     noStroke(); fill(13, 18, 28, 200); rect(cx - 105, imageY + 14, 210, 32, 16);
-    fill(80, 236, 196); textAlign(CENTER, CENTER); textSize(13);
+    fill(uiAccent()); textAlign(CENTER, CENTER); textSize(13);
     text("포토부스 자동촬영  " + (boothCount + 1) + " / 4", cx, imageY + 30);
     // 중앙 카운트다운 원형 링
     fill(10, 14, 22, 175); ellipse(cx, cy, 118, 118);
     noFill(); stroke(65, 80, 102, 180); strokeWeight(5); ellipse(cx, cy, 106, 106);
-    stroke(80, 236, 196); arc(cx, cy, 106, 106, -HALF_PI, -HALF_PI + TWO_PI * prog);
+    stroke(uiAccent()); arc(cx, cy, 106, 106, -HALF_PI, -HALF_PI + TWO_PI * prog);
     noStroke(); fill(250); textSize(48); text(str(sec), cx, cy - 3);
     // 하단 4컷 진행 점
     for (int i = 0; i < 4; i++) {
@@ -746,6 +647,7 @@ void doRedo() {
 
 void deletePhoto(int idx) {
   if (idx < 0 || idx >= photos.size()) return;
+  if(captureReview && reviewPhotos.contains(photos.get(idx)))closeCaptureReview();
   String removedName = photos.get(idx).name;
   photos.remove(idx);
   if(reviewPhotoIndex==idx){closeCaptureReview();reviewPhotoIndex=-1;reviewClip=null;}
@@ -772,50 +674,12 @@ void deletePhoto(int idx) {
   message = "보관함에서 삭제됨: " + removedName;
 }
 
-boolean hasAnyPreset() {
-  for (Preset p : presets) if (p != null) return true;
-  return false;
-}
-
-void saveCurrentPreset() {
-  if (!editable()) return;
-  int slot = -1;
-  for (int i = 0; i < presets.length; i++) {
-    if (presets[i] == null) { slot = i; break; }
-  }
-  if (slot < 0) {
-    slot = nextPresetSlot % presets.length;
-    nextPresetSlot = (slot + 1) % presets.length;
-  } else {
-    nextPresetSlot = (slot + 1) % presets.length;
-  }
-  Edit e = currentEdit();
-  presets[slot] = new Preset(filterNames[e.filter], e);
-  savePresetsToDisk();
-  message = "프리셋 " + (slot + 1) + "에 현재 필터/색감(" + filterNames[e.filter] + ")을 저장했습니다. (presets.json)";
-}
-
-void applySavedPreset(int slot) {
-  if (!editable() || slot < 0 || slot >= presets.length || presets[slot] == null) return;
-  Edit target = currentEdit();
-  Edit probe = target.copy();
-  probe.applyPreset(presets[slot].edit);
-  if (!target.sameAs(probe)) {
-    pushUndoSnapshot(target);
-    target.applyPreset(presets[slot].edit);
-    changed();
-  }
-  message = "프리셋 " + (slot + 1) + " (" + presets[slot].label + ") 적용됨";
-}
-
-void clearAllPresets() {
-  for (int i = 0; i < presets.length; i++) presets[i] = null;
-  nextPresetSlot = 0;
-  savePresetsToDisk();
-  message = "저장된 모든 프리셋을 비웠습니다.";
-}
-
 void resetSliderToDefault(Slider s) {
+  if(s.id.equals("soundseek")){requestMusicSeek(0);activeSlider=null;sliderBefore=null;lastSliderClickId="";return;}
+  if(s.id.equals("soundvolume")){
+    soundVolume=.35f;activeSlider=null;sliderBefore=null;lastSliderClickId="";lastSliderPreEdit=null;
+    message="음량을 기본값 35%로 되돌렸습니다.";return;
+  }
   Edit baseBefore = (lastSliderPreEdit != null) ? lastSliderPreEdit : currentEdit().copy();
   ArrayList<Edit> u = currentUndo();
   while (u.size() > lastSliderPreUndoSize) u.remove(u.size() - 1);
@@ -869,7 +733,7 @@ void drawDragOverlay() {
   noFill();
   rect(350, 378, 500, 152, 14);
   noStroke();
-  fill(80, 236, 196);
+  fill(uiAccent());
   textAlign(CENTER, CENTER);
   textSize(13);
   text("DRAG & DROP IMPORT", 600, 412);
@@ -894,7 +758,7 @@ void drawHelpOverlay() {
   strokeWeight(1.5f);
   rect(cx, cy, cw, ch, 14);
   noStroke();
-  fill(80, 236, 196);
+  fill(uiAccent());
   textSize(17);
   text("키보드 단축키 & 빠른 조작 안내", cx + 28, cy + 38);
   fill(145, 159, 180);
@@ -907,10 +771,10 @@ void drawHelpOverlay() {
   line(cx + 26, cy + 54, cx + cw - 26, cy + 54);
   noStroke();
   String[][] rows = {
-    {"1 ~ 9", "우측 3×3 필터 즉시 전환 (1: 원본 ~ 9: 듀오톤)"},
+    {"1 ~ 9", "현재 페이지의 3×3 필터 선택 (총 18종 · 2페이지)"},
     {"0", "현재 사진 편집 설정 초기화"},
     {"↑ / ↓  (또는 [ / ])", "보관함 이전 · 다음 사진 선택 (목록 자동 스크롤)"},
-    {"Space", "현재 사진 네 컷 선택/해제 · 웹캠 3초 뒤 촬영"},
+    {"Space", "네 컷 대기 중 즉시 촬영 · 한 장 촬영 시작/취소"},
     {"R  /  F", "90° 회전 (R)  ·  좌우 반전 (F)"},
     {"C", "원본 분할비교 토글 (네 컷 모드에서는 셀 채움 토글)"},
     {"D", "필름 날짜 스탬프 토글 (네 컷 모드에서는 하단 스탬프 토글)"},

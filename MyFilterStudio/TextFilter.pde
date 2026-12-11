@@ -35,21 +35,21 @@ boolean textFilterTargetValid(){
   return !live && selected>=0 && selected<photos.size() && photos.get(selected)==textFilterPhoto && textFilterPhoto.edit==textFilterOriginalEdit && sameFilterEdit(textFilterPhoto.edit,textFilterBefore);
 }
 boolean sameFilterEdit(Edit a,Edit b){
-  return a.seed==b.seed && a.dateStamp==b.dateStamp && a.filter==b.filter && a.brightness==b.brightness && a.contrast==b.contrast && a.saturation==b.saturation && a.strength==b.strength && a.pixel==b.pixel && a.turns==b.turns && a.flip==b.flip && a.cx==b.cx && a.cy==b.cy && a.cw==b.cw && a.ch==b.ch;
+  return sameGeneratedRecipe(a.generatedRecipe,b.generatedRecipe) && a.sticker==b.sticker && a.stickerScale==b.stickerScale && a.exposureImage==b.exposureImage && a.exposureMode==b.exposureMode && a.exposureOpacity==b.exposureOpacity && a.exposureCover==b.exposureCover && a.seed==b.seed && a.dateStamp==b.dateStamp && a.filter==b.filter && a.brightness==b.brightness && a.contrast==b.contrast && a.saturation==b.saturation && a.strength==b.strength && a.pixel==b.pixel && a.turns==b.turns && a.flip==b.flip && a.cx==b.cx && a.cy==b.cy && a.cw==b.cw && a.ch==b.ch;
 }
 void textFilterAction(String id){
   if(id.equals("text_close")){closeTextFilter();return;}
   if(id.equals("text_apply")){
     if(textFilterSuggestion==null || textFilterAfterImage==null || textFilterTask!=null || !textFilterTargetValid()){textFilterStatus="적용 대상이 바뀌었거나 추천이 없습니다. 창을 닫고 다시 열어 주세요.";return;}
     pushUndoSnapshot(currentEdit());
-    Edit settings=textFilterSuggestion.settings.copy();
+    Edit settings=textFilterSuggestion.settings.copy();settings.faces=currentEdit().faces;
     if(textFilterWasLive)cameraEdit=settings;else textFilterPhoto.edit=settings;
     closeTextFilter();changed();message="문장으로 설정한 필터를 적용했습니다. 슬라이더로 계속 조절할 수 있습니다.";return;
   }
   if(textFilterTask!=null || dialogOpen)return;
   if(id.equals("text_mode")){
     textFilterUseAI=!textFilterUseAI;textFilterSuggestion=null;textFilterAfterImage=null;
-    textFilterStatus=textFilterUseAI?"AI 연결: 입력 문장과 색상 설정만 전송합니다. ANTHROPIC_API_KEY 설정이 필요합니다.":"오프라인 규칙: 인터넷/API 없이 동작하며 AI 모델을 호출하지 않습니다.";
+    textFilterStatus=textFilterUseAI?"AI 연결: 입력 문장과 색상 설정만 전송합니다. AI 생성 탭에서 이번 실행의 키를 등록하세요.":"오프라인 규칙: 인터넷/API 없이 동작하며 AI 모델을 호출하지 않습니다.";
   }else if(id.equals("text_example")){
     textFilterPrompt=textFilterExamples[textFilterExample];textFilterExample=(textFilterExample+1)%textFilterExamples.length;requestTextFilter();
   }else if(id.equals("text_request"))requestTextFilter();
@@ -89,7 +89,7 @@ void pollTextFilter(){
   textFilterStatus=(task.ai?"AI 추천: ":"오프라인 규칙 추천: ")+task.suggestion.explanation;
 }
 void drawTextFilter(){
-  buttons.clear();sliders.clear();noStroke();fill(0,190);rect(0,0,1200,900);
+  buttons.clear();sliders.clear();knobs.clear();noStroke();fill(0,190);rect(0,0,1200,900);
   fill(25,32,45);rect(140,90,920,730,14);
   fill(236);textSize(22);text("문장으로 필터 설정",168,130);
   fill(149,174,193);textSize(12);text("추천을 먼저 확인하고 적용하세요. 회전·반전·자르기는 유지됩니다.",168,151);

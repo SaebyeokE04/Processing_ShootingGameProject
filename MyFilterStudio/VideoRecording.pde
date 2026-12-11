@@ -3,10 +3,17 @@
 final int VIDEO_SAMPLE_FPS=8, VIDEO_WIDTH=640, VIDEO_HEIGHT=480;
 final long VIDEO_WINDOW_MS=10000;
 boolean recordVideo=true;
-int videoSpeed=4;
+final int videoSpeed=4; // 미리보기와 저장은 모두 4배속 고정
 ArrayList<RecordedFrame> videoBuffer=new ArrayList<RecordedFrame>();
 PImage lastRecordedSource;
 VideoClip latestVideoClip, pendingVideoClip;
+// 첫 컷은 직전 기록, 다음 컷은 직전 셔터 이후만 수집한다. 경계 프레임의 JPEG 바이트는 공유한다.
+CaptureSession boothSession;
+ArrayList<RecordedFrame> boothVideoFrames=new ArrayList<RecordedFrame>();
+long boothVideoStarted;
+final long BOOTH_VIDEO_MAX_MS=60000;
+GifPlayback boothReplay;
+int boothReplayCut=0;
 int pendingVideoSpeed;
 volatile boolean videoBusy=false,videoFolderDone=false;
 volatile File videoFolderChoice;
@@ -19,10 +26,56 @@ void updateVideoRecording(){
   if(!videoBuffer.isEmpty() && now-videoBuffer.get(videoBuffer.size()-1).timeMs<1000/VIDEO_SAMPLE_FPS)return;
   try{
     byte[] jpeg=encodeVideoFrame(preview);
-    videoBuffer.add(new RecordedFrame(now,jpeg));lastRecordedSource=rawFrame;
+    RecordedFrame frame=new RecordedFrame(now,jpeg);
+    videoBuffer.add(frame);lastRecordedSource=rawFrame;
+    if(boothActive && boothSession!=null && now-boothVideoStarted<=BOOTH_VIDEO_MAX_MS && boothVideoFrames.size()<VIDEO_SAMPLE_FPS*60+1)boothVideoFrames.add(frame);
     while(videoBuffer.size()>VIDEO_SAMPLE_FPS*10)videoBuffer.remove(0);
   }catch(Exception ex){recordVideo=false;message="영상 기록 실패: "+ex.getMessage();}
 }
+class CaptureSession{VideoClip clip;final ArrayList<VideoClip> segments=new ArrayList<VideoClip>();}
+void beginBoothVideo(){
+  boothSession=new CaptureSession();boothVideoFrames.clear();boothVideoStarted=videoNow();
+  boothReplay=null;boothReplayCut=0;
+  if(recordVideo && preview!=null)try{boothVideoFrames.add(new RecordedFrame(boothVideoStarted,encodeVideoFrame(preview)));}
+  catch(Exception ex){recordVideo=false;message="네 컷 GIF 기록을 시작하지 못했습니다.";}
+}
+VideoClip captureBoothSegment(){
+  VideoClip clip=null;long now=videoNow();
+  try{
+    if(recordVideo && preview!=null){
+      RecordedFrame boundary=new RecordedFrame(now,encodeVideoFrame(preview));
+      ArrayList<RecordedFrame> frames=new ArrayList<RecordedFrame>();
+      // 첫 컷만 순환 버퍼를 읽는다. 이후에는 직전 셔터에서 시작한 목록만 사용한다.
+      if(boothCount==0){
+        pruneVideoFrames(now);java.util.TreeMap<Long,RecordedFrame> first=new java.util.TreeMap<Long,RecordedFrame>();
+        for(RecordedFrame f:videoBuffer)if(f.timeMs>=now-VIDEO_WINDOW_MS && f.timeMs<now)first.put(f.timeMs,f);
+        for(RecordedFrame f:boothVideoFrames)if(f.timeMs>=now-VIDEO_WINDOW_MS && f.timeMs<now)first.put(f.timeMs,f);
+        frames.addAll(first.values());
+      }
+      else for(RecordedFrame f:boothVideoFrames)if(f.timeMs<now)frames.add(f);
+      frames.add(boundary);
+      if(frames.size()>=2 && now>frames.get(0).timeMs)clip=new VideoClip(frames,now,boothCount==0?VIDEO_WINDOW_MS:BOOTH_VIDEO_MAX_MS);
+      boothVideoFrames.clear();boothVideoFrames.add(boundary);boothVideoStarted=now;
+    }else boothVideoFrames.clear();
+  }catch(Exception ex){recordVideo=false;boothVideoFrames.clear();message="촬영 구간 GIF 기록 실패: "+ex.getMessage();}
+  if(boothSession!=null)boothSession.segments.add(clip);
+  boothReplay=clip==null?null:new GifPlayback(clip,videoSpeed,now);boothReplayCut=boothCount+1;
+  return clip;
+}
+CaptureSession finishBoothVideo(){
+  CaptureSession result=boothSession;
+  if(result!=null && recordVideo && result.segments.size()==4){
+    ArrayList<RecordedFrame> frames=new ArrayList<RecordedFrame>();boolean complete=true;
+    for(VideoClip segment:result.segments){
+      if(segment==null){complete=false;break;}
+      // 이전 구간의 끝 시각은 다음 구간의 시작이다. 끝 경계는 다음 구간에서 한 번만 쓴다.
+      for(RecordedFrame f:segment.frames)if(f.timeMs<segment.endMs && (frames.isEmpty() || f.timeMs>frames.get(frames.size()-1).timeMs))frames.add(f);
+    }
+    if(complete && frames.size()>=2)result.clip=new VideoClip(frames,result.segments.get(3).endMs,BOOTH_VIDEO_MAX_MS);
+  }
+  boothVideoFrames.clear();boothSession=null;boothReplay=null;return result;
+}
+void discardBoothVideo(){boothVideoFrames.clear();boothSession=null;boothReplay=null;}
 void pruneVideoFrames(long now){while(!videoBuffer.isEmpty() && videoBuffer.get(0).timeMs<now-VIDEO_WINDOW_MS)videoBuffer.remove(0);}
 VideoClip rollingVideoClip(){
   long now=videoNow();pruneVideoFrames(now);
@@ -57,7 +110,7 @@ byte[] encodeVideoFrame(PImage source) throws Exception{
 
 void videoFolderChosen(File folder){videoFolderChoice=folder;videoFolderDone=true;}
 void beginVideoExport(){
-  pendingVideoClip=captureReview?reviewClip:availableVideoClip();if(pendingVideoClip==null){message="저장할 프레임이 부족합니다. 웹캠에서 잠시 기다려 주세요.";return;}
+  pendingVideoClip=currentViewVideoClip();if(pendingVideoClip==null){message="선택한 촬영에 저장할 GIF 기록이 없습니다.";return;}
   pendingVideoSpeed=videoSpeed;dialogOpen=true;
   try{selectFolder("연속 프레임과 GIF를 저장할 상위 폴더 선택","videoFolderChosen");}
   catch(Exception ex){dialogOpen=false;pendingVideoClip=null;message="저장 폴더 선택 실패: "+ex.getMessage();}
@@ -84,9 +137,10 @@ class RecordedFrame{
   RecordedFrame(long t,byte[] data){timeMs=t;jpeg=data;}
 }
 class VideoClip{
-  final ArrayList<RecordedFrame> frames;final long endMs;
-  VideoClip(ArrayList<RecordedFrame> list,long end){frames=list;endMs=end;}
-  long durationMs(){return Math.max(1L,Math.min(VIDEO_WINDOW_MS,endMs-frames.get(0).timeMs));}
+  final ArrayList<RecordedFrame> frames;final long endMs,maxDurationMs;
+  VideoClip(ArrayList<RecordedFrame> list,long end){this(list,end,VIDEO_WINDOW_MS);}
+  VideoClip(ArrayList<RecordedFrame> list,long end,long maxMs){frames=list;endMs=end;maxDurationMs=maxMs;}
+  long durationMs(){return Math.max(1L,Math.min(maxDurationMs,endMs-frames.get(0).timeMs));}
   ArrayList<RecordedFrame> timeline(){
     // 실제 도착 시각을 8fps 시간 격자에 맞춘다. 느린 카메라는 이전 프레임을 유지한다.
     // 단순히 도착한 장수로 FPS를 정하면 저성능 PC에서 배속이 달라지는 문제를 피한다.
@@ -121,7 +175,7 @@ File exportVideoClip(VideoClip clip,File parent,int speed) throws Exception{
       "기록: 약 "+clip.durationMs()+"ms / 시간 격자: "+VIDEO_SAMPLE_FPS+"fps\n"+
       "원본 프레임 수: "+timeline.size()+" / GIF 프레임 수: "+gifFrames+" / 배속: "+speed+"배\n"+
       "출력: 640×480, 움직이는 GIF, 무한 반복, 소리 없음. 사진 비율 유지 및 검은 여백.\n"+
-      "GIF는 256색 팔레트와 1/100초 단위 지연 시간을 사용합니다. 8배속은 일부 프레임을 간격 샘플링합니다.\n"+
+      "GIF는 256색 팔레트와 1/100초 단위 지연 시간을 사용합니다. 앱의 재생과 저장은 4배속 고정입니다.\n"+
       "프레임별 필터와 조절값은 기록 당시의 화면을 따릅니다. 이후 사진 편집은 영상에 소급 적용되지 않습니다.\n";
     Files.write(new File(destination,"GIF정보.txt").toPath(),info.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     return movie;

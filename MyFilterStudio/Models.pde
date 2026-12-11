@@ -1,41 +1,43 @@
 class Edit {
+  GeneratedRecipe generatedRecipe;
   int filter=0, turns=0, seed=137;
   float brightness=0, contrast=1, saturation=1, strength=1, pixel=1.5f;
   boolean flip=false, dateStamp=false;
+  int sticker=0,exposureMode=1;
+  float stickerScale=1,exposureOpacity=.45f;
+  boolean exposureCover=true;
+  PImage exposureImage;
+  String exposureName="";
+  FaceBox[] faces;
   float cx=0,cy=0,cw=1,ch=1;
   void clearCrop(){cx=cy=0;cw=ch=1;}
   Edit copy(){
-    Edit e=new Edit();e.filter=filter;e.turns=turns;e.seed=seed;e.brightness=brightness;e.contrast=contrast;e.saturation=saturation;e.strength=strength;e.pixel=pixel;e.flip=flip;e.dateStamp=dateStamp;e.cx=cx;e.cy=cy;e.cw=cw;e.ch=ch;return e;
+    Edit e=new Edit();e.generatedRecipe=generatedRecipe;e.filter=filter;e.turns=turns;e.seed=seed;e.brightness=brightness;e.contrast=contrast;e.saturation=saturation;e.strength=strength;e.pixel=pixel;e.flip=flip;e.dateStamp=dateStamp;e.cx=cx;e.cy=cy;e.cw=cw;e.ch=ch;e.sticker=sticker;e.stickerScale=stickerScale;e.faces=faces;e.exposureImage=exposureImage;e.exposureName=exposureName;e.exposureMode=exposureMode;e.exposureOpacity=exposureOpacity;e.exposureCover=exposureCover;return e;
   }
   boolean sameAs(Edit o){
     if(o==null)return false;
-    return filter==o.filter && turns==o.turns && flip==o.flip && dateStamp==o.dateStamp
+    return sameGeneratedRecipe(generatedRecipe,o.generatedRecipe) && sticker==o.sticker && abs(stickerScale-o.stickerScale)<.001f && exposureImage==o.exposureImage && exposureMode==o.exposureMode && exposureCover==o.exposureCover && abs(exposureOpacity-o.exposureOpacity)<.001f && filter==o.filter && turns==o.turns && flip==o.flip && dateStamp==o.dateStamp
       && abs(brightness-o.brightness)<0.01f && abs(contrast-o.contrast)<0.001f
       && abs(saturation-o.saturation)<0.001f && abs(strength-o.strength)<0.001f
       && abs(pixel-o.pixel)<0.001f
       && abs(cx-o.cx)<0.0001f && abs(cy-o.cy)<0.0001f
       && abs(cw-o.cw)<0.0001f && abs(ch-o.ch)<0.0001f;
   }
-  void applyPreset(Edit p){
-    filter=p.filter; brightness=p.brightness; contrast=p.contrast;
-    saturation=p.saturation; strength=p.strength; pixel=p.pixel;
-  }
   boolean isUnmodified(){
-    return filter==0 && turns==0 && !flip && !dateStamp
+    return sticker==0 && exposureImage==null && filter==0 && turns==0 && !flip && !dateStamp
       && abs(brightness)<0.01f && abs(contrast-1)<0.001f
       && abs(saturation-1)<0.001f
       && abs(cx)<0.0001f && abs(cy)<0.0001f
       && abs(cw-1)<0.0001f && abs(ch-1)<0.0001f;
   }
 }
-class Preset {
-  String label;
-  Edit edit;
-  Preset(String l, Edit e){ label=l; edit=e.copy(); }
-}
 class Photo {
   PImage original,thumb,renderedThumb;
   String name;
+  boolean captured=false;
+  int captureOrder=0;
+  VideoClip captureClip;
+  CaptureSession captureSession;
   Edit edit=new Edit();
   Edit thumbEdit=null;
   ArrayList<Edit> undoStack=new ArrayList<Edit>();
@@ -58,34 +60,50 @@ class Button {
   Button(String i,String l,float a,float b,float c,float d,boolean s,boolean e){id=i;label=l;x=a;y=b;w=c;h=d;selected=s;enabled=e;}
   boolean hit(float a,float b){return a>=x&&a<x+w&&b>=y&&b<y+h;}
   void display(){
-    noStroke();fill(!enabled?color(32,38,50):selected?color(49,137,124):hit(mx,my)?color(67,80,101):color(43,53,71));rect(x,y,w,h,6);
-    fill(enabled?color(235):color(101,114,132));textSize(12);textAlign(CENTER,CENTER);text(label,x+w/2,y+h/2-1);textAlign(LEFT,BASELINE);
+    boolean primary=selected || id.equals("ui_save") || id.equals("ui_shutter");
+    int face=!enabled?color(34,41,56):primary?uiAccent():hit(mx,my)?color(66,77,96):color(48,58,76);
+    noStroke();fill(face);
+    boolean shutter=label.length()==0 && w==100 && h==100;
+    if(shutter){ellipse(x+w/2,y+h/2,w,h);noFill();stroke(enabled?color(255,235,220):color(71,80,97));strokeWeight(3);ellipse(x+w/2,y+h/2,w-5,h-5);noStroke();}
+    else rect(x,y,w,h,8);
+    fill(!enabled?color(105,119,141):primary?uiInk():color(235,237,243));textSize(h>=38?14:12);textAlign(CENTER,CENTER);text(label,x+w/2,y+h/2-1);textAlign(LEFT,BASELINE);
   }
 }
 void button(String id,String label,float x,float y,float w,float h,boolean selected,boolean enabled){Button b=new Button(id,label,x,y,w,h,selected,enabled && studioActionAllowed(id));buttons.add(b);b.display();}
 class Slider {
-  String id,label;float y,value,lo,hi;boolean enabled;
+  String id,label;float x=918,w=252,y,value,lo,hi;boolean enabled;
   Slider(String i,String l,float yy,float v,float loV,float hiV,boolean e){id=i;label=l;y=yy;value=v;lo=loV;hi=hiV;enabled=e;}
-  boolean hit(float x,float yy){return x>=918&&x<=1170&&yy>=y+14&&yy<=y+42;}
-  boolean hitDouble(float x,float yy){return x>=914&&x<=1174&&yy>=y-6&&yy<=y+42;}
+  boolean hit(float x,float yy){return x>=this.x&&x<=this.x+w&&yy>=y+14&&yy<=y+42;}
+  boolean hitDouble(float x,float yy){if(id.equals("soundseek"))return hit(x,yy);return x>=this.x-4&&x<=this.x+w+4&&yy>=y-6&&yy<=y+42;}
 }
-void slider(String id,String label,float value,float lo,float hi,float y,boolean enabled){
-  Slider s=new Slider(id,label,y,value,lo,hi,enabled);sliders.add(s);
-  fill(enabled?color(186,198,215):color(99,111,129));textSize(12);text(label,918,y+8);textAlign(RIGHT);text(id.equals("brightness")?str(round(value)):nf(value,1,2),1170,y+8);textAlign(LEFT);
-  fill(51,61,78);rect(918,y+26,252,4,2);
-  if(id.equals("brightness")||id.equals("contrast")||id.equals("saturation")){fill(84,98,120);rect(1043,y+22,2,12,1);}
-  fill(enabled?color(75,208,178):color(82,98,110));ellipse(map(value,lo,hi,918,1170),y+28,13,13);
+void slider(String id,String label,float value,float lo,float hi,float y,boolean enabled){uiSlider(id,label,value,lo,hi,918,y,252,enabled);}
+void uiSlider(String id,String label,float value,float lo,float hi,float x,float y,float w,boolean enabled){
+  Slider s=new Slider(id,label,y,value,lo,hi,enabled && studioActionAllowed(id));s.x=x;s.w=w;sliders.add(s);
+  fill(s.enabled?color(192,203,220):color(105,119,141));textSize(12);text(label,x,y+8);textAlign(RIGHT);
+  text(id.equals("brightness")?str(round(value)):id.equals("soundvolume")?round(value*100)+"%":nf(value,1,2),x+w,y+8);textAlign(LEFT);
+  fill(64,75,94);rect(x,y+26,w,4,2);
+  float at=map(constrain(value,lo,hi),lo,hi,x,x+w);
+  fill(s.enabled?uiAccent():color(89,103,125));rect(x,y+26,max(0,at-x),4,2);ellipse(at,y+28,14,14);
 }
 void setSlider(Slider s){
-  float v=map(constrain(mx,918,1170),918,1170,s.lo,s.hi);Edit e=currentEdit();
-  if(s.id.equals("brightness"))e.brightness=v;
-  if(s.id.equals("contrast"))e.contrast=v;
-  if(s.id.equals("saturation"))e.saturation=v;
-  if(s.id.equals("strength"))e.strength=v;
-  if(s.id.equals("pixel"))e.pixel=v;
+  float v=map(constrain(mx,s.x,s.x+s.w),s.x,s.x+s.w,s.lo,s.hi);applyControlValue(s.id,v);
+}
+void applyControlValue(String id,float v){
+  if(id.equals("soundvolume")){soundVolume=constrain(v,0,1);return;}
+  if(id.equals("soundseek")){requestMusicSeek(v);return;}
+  Edit e=currentEdit();
+  if(id.equals("brightness"))e.brightness=v;
+  if(id.equals("contrast"))e.contrast=v;
+  if(id.equals("saturation"))e.saturation=v;
+  if(id.equals("strength"))e.strength=v;
+  if(id.equals("pixel"))e.pixel=v;
+  if(id.equals("stickerscale"))e.stickerScale=v;
+  if(id.equals("exposureopacity"))e.exposureOpacity=v;
   changed();
 }
+
 float sliderDefaultValue(String id){
+  if(id.equals("soundvolume"))return .35f;
   if(id.equals("brightness"))return 0;
   if(id.equals("pixel"))return 1.5f;
   return 1.0f;
@@ -97,4 +115,5 @@ void applySliderDefault(Edit e,String id){
   else if(id.equals("saturation"))e.saturation=d;
   else if(id.equals("strength"))e.strength=d;
   else if(id.equals("pixel"))e.pixel=d;
+  else if(id.equals("stickerscale"))e.stickerScale=d;
 }
